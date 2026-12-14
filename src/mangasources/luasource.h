@@ -15,25 +15,28 @@
 // Then these functions must be there, the ones that the app calls, like the ones of MangaSourceBase. They get and
 // return tables, and fail with raise() (or any Lua error):
 // - fetchMangaList(update): update = {state (a table that a retry after a failure gets again), currentSize (the
-//   titles of the last update), lastProgress, progress(percent) (lets the GUI go on if the script ran for a while
-//   without waiting, so a long loop should report its progress now and then), cancelled(), clearState(),
-//   knownTitle(url) (the title of the url in the last list, nil if it wasn't there)}. Returns {titles, urls,
-//   absoluteUrls (else relative to baseUrl), popularity (a number per manga, the higher the more popular, e.g. its
-//   views) or ranks (from 1), else the order of the list} and a message if something is missing.
+//   titles of the last update), lastProgress, progress(percent) (0 to 100, a fraction is dropped; lets the GUI go
+//   on if the script ran for a while without waiting, so a long loop should report its progress now and then),
+//   cancelled(), clearState(), knownTitle(url) (the title of the url in the last list, nil if it wasn't there),
+//   pageLimit (only in a check of the source against its site, nil in the app: load at most this many pages of each
+//   part of the list, e.g. of the popular titles and of the catalogue, and return what they have)}.
+//   Returns {titles, urls, absoluteUrls (else relative to baseUrl), popularity (a number per manga, the higher the
+//   more popular, e.g. its views) or ranks (from 1), else the order of the list} and a message if something is
+//   missing.
 // - fetchMangaInfo(url, known): known = the chapters the app has, {{title, url, pagesLoaded}}. Returns {author,
 //   artist, releaseYear, genres, status, summary, cover, coverFallbacks, chapters = {{title, url}} (oldest
 //   first)}.
 // - fetchPageList(chapterUrl): the pages, urls or images {url, headers = {name = value}, xorKey, appendUrl,
-//   expires}.
+//   expires (seconds since the epoch like time(): the image is resolved again from then on)}.
 // - resolveImage(page), optional: the image of a page of the page list (when the page list has pages of the
 //   site), the page if it is an image already.
 //
 // Besides lualibs.h the scripts have:
 // - http.get(url [, options]): waits for the download and returns {url (the final one), status, body}, fails
-//   with the error of the download. options: timeout (ms, for all attempts), transferTimeout, retries,
-//   retryDelay, maxRetryDelay (ms, the pause before a retry doubles from one to the other), retryStatuses (the
-//   statuses that are retried besides 408, 429 and 5xx), headers ({name = value}), head (only the headers),
-//   maxBytes.
+//   with the error of the download (code "offline", without a request, while the app is offline). options:
+//   timeout (ms, for all attempts), transferTimeout, retries, retryDelay, maxRetryDelay (ms, the pause before a
+//   retry doubles from one to the other), retryStatuses (the statuses that are retried besides 408, 429 and 5xx),
+//   headers ({name = value}), head (a HEAD request: the url and the status, the body is empty), maxBytes.
 // - http.start(url [, options]): a request that runs meanwhile, request:wait([ms]) returns what http.get() does
 //   (the same response again when it's called again), with ms nil if the response isn't there after ms.
 //   request:failed(), request:done() (the response or the error is there), request:restart() (before the
@@ -61,9 +64,6 @@ public:
 
     // for the host functions of the script
     QSharedPointer<DownloadBufferJob> startDownload(const DownloadRequest &request) { return download(request); }
-
-    // the base name of its files
-    QString id;
 
 private:
     LuaSource(NetworkManager *networkManager, LuaLimits limits);

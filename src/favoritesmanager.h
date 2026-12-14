@@ -34,8 +34,13 @@ public:
 
     int count() const { return entries.count(); }
     const Favorite &favorite(int i) const { return entries[i].favorite; }
-    // Null until loadInfos() was called, and when the source of the favorite isn't enabled.
+    // Null until loadInfos() was called, and when the source of the favorite is disabled. The favorites of a source
+    // that isn't there (removed, or it failed to load) have the cached info.
     QSharedPointer<MangaInfo> info(int i) const { return entries.value(i).info; }
+    // Whether the source of the favorites is there, enabled or not.
+    bool isSourceAvailable(const QString &sourceId) const;
+    // How the source of favorite i is shown (see SourceRegistry::name()).
+    QString sourceName(int i) const;
     // Loaded with the infos.
     const ReadingProgress &progress(int i) const { return entries[i].progress; }
     // -1 if the manga isn't a favorite.
@@ -46,11 +51,11 @@ public:
 
     void moveFavoriteToFront(int i);
     // The number of favorites of the source.
-    int countOf(const QString &sourceName) const;
+    int countOf(const QString &sourceId) const;
     // Removes the favorites of the source (e.g. one that isn't there anymore).
-    void removeFavoritesOf(const QString &sourceName);
-    // Updates the infos from the sites in the background (new chapters). The ones that fail are reported
-    // together (error()).
+    void removeFavoritesOf(const QString &sourceId);
+    // Updates the infos from the sites in the background (new chapters), not offline. The ones that fail are
+    // reported together (error()).
     void updateInfos();
     // Loads the infos and the reading progress from the cache, without downloads, so it doesn't block. An info
     // that isn't cached yet only has its title and url until updateInfos() loaded it.
@@ -67,6 +72,9 @@ public:
     // Loads the thumbnails of the covers on worker threads (made from the covers if there are none yet), see
     // thumbnailLoaded(). A cover that is downloaded later gets its thumbnail too.
     void loadThumbnails(const QList<int> &indices, qreal pixelRatio);
+    // The thumbnail of favorite i that was made before, read right away (about 1 ms on the Kobo). Null if there is
+    // none yet.
+    QImage cachedThumbnail(int i) const;
 
 signals:
     void error(const QString &error);
@@ -92,6 +100,7 @@ private:
     NetworkManager *networkManager;
     QList<Entry> entries;
     bool infosLoaded;
+    // when updateInfos() last asked for each favorite (not again within a minute), without the ones that failed
     QHash<QString, QElapsedTimer> lastUpdates;
     bool updateAfterConnecting;
 
@@ -109,11 +118,14 @@ private:
     void deserialize();
 
     void sourcesChanged();
+    bool hasInfo(const QString &sourceId) const;
     void loadEntry(Entry &entry);
     void connectInfo(const QSharedPointer<MangaInfo> &info);
     void removeAt(int i);
     int indexOf(const Favorite &fav) const;
     void infoUpdated(bool newChapters);
+    // the site has the manga at another url now (see MangaRepository::infoMoved())
+    void infoMoved(QSharedPointer<MangaInfo> info, const QString &oldUrl);
     void chaptersMoved();
     void coverLoaded();
 

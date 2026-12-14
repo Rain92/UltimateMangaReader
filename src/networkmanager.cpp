@@ -19,12 +19,19 @@ NetworkManager::NetworkManager(QObject *parent)
       wifiWorker(new QObject()),
       connectingWifi(false),
       disconnectRequested(false),
-      wifiEnabled(false)
+      wifiEnabled(false),
+      lastConnectionCheck(),
+      checkingConnection(false),
+      checkedOffline(false),
+      waitingForConnect()
 {
     wifiThread.setObjectName("wifi");
     wifiWorker->moveToThread(&wifiThread);
     connect(&wifiThread, &QThread::finished, wifiWorker, &QObject::deleteLater);
     wifiThread.start();
+
+    // (emitted on this thread)
+    connect(this, &NetworkManager::wifiConnectFinished, this, &NetworkManager::startWaitingJobs);
 
     // the certificates of the device (without: the ones of the system), loaded only while the cpu is idle: the
     // start of the app would wait for it otherwise (single core)
@@ -50,7 +57,8 @@ NetworkManager::NetworkManager(QObject *parent)
 
 NetworkManager::~NetworkManager()
 {
-    // a running connect finishes first
+    // a running connect finishes its attempt first, without a second one
+    disconnectRequested = true;
     wifiThread.quit();
     wifiThread.wait();
 }
@@ -71,6 +79,19 @@ void NetworkManager::connectWifiAsync()
                 this, [this, ok]() { emit wifiConnectFinished(ok); }, Qt::QueuedConnection);
         },
         Qt::QueuedConnection);
+}
+
+void NetworkManager::dropConnections()
+{
+    networkManager->clearConnectionCache();
+}
+
+void NetworkManager::standbyEnded(qint64 asleepMs)
+{
+    // Qt closes a connection 2 minutes after its last request
+    const qint64 connectionExpiryMs = 120 * 1000;
+    if (asleepMs >= connectionExpiryMs)
+        dropConnections();
 }
 
 bool NetworkManager::isConnectingWifi() const
@@ -98,6 +119,9 @@ bool NetworkManager::connectWifi()
         QElapsedTimer t;
         t.start();
         wifiEnabled = true;
+        // the ones from before the WiFi was off or lost: before the app is online again (the downloads wait for
+        // the connect meanwhile, the ones that ran before are tried again)
+        QMetaObject::invokeMethod(this, [this]() { dropConnections(); }, Qt::QueuedConnection);
         // The association can take longer than the DHCP client waits (30 s), e.g. after Nickel was quit while
         // it switched the WiFi off. It goes on meanwhile, the second attempt then gets the address in seconds.
         for (int attempt = 0; attempt < 2 && !connected && !disconnectRequested; attempt++)
@@ -119,39 +143,139 @@ bool NetworkManager::connectWifi()
     return connected;
 }
 
-bool NetworkManager::disconnectWifi()
+void NetworkManager::disconnectWifiAsync()
 {
     disconnectRequested = true;
     QMetaObject::invokeMethod(
         wifiWorker,
         [this]()
         {
-            if (!connected && !wifiEnabled)
-                return;
+            if (connected || wifiEnabled)
+            {
+                QElapsedTimer t;
+                t.start();
+                Device::get().disableWifi();
+                qDebug() << "Disconnected in" << t.elapsed() << "ms.";
 
-            QElapsedTimer t;
-            t.start();
-            Device::get().disableWifi();
-            qDebug() << "Disconnected in" << t.elapsed() << "ms.";
-
-            wifiEnabled = false;
-            if (connected.exchange(false))
-                emit connectionStatusChanged(false);
+                wifiEnabled = false;
+                checkedOffline = true;
+                if (connected.exchange(false))
+                    emit connectionStatusChanged(false);
+            }
+            QMetaObject::invokeMethod(
+                this,
+                [this]()
+                {
+                    dropConnections();
+                    emit wifiDisconnectFinished();
+                },
+                Qt::QueuedConnection);
         },
-        Qt::BlockingQueuedConnection);
-
-    return true;
+        Qt::QueuedConnection);
 }
 
-bool NetworkManager::checkInternetConnection()
+bool NetworkManager::checkInternetConnection(int attempts)
 {
     bool oldstatus = connected;
     qDebug() << "Checking internet connection...";
-    connected = Device::get().testInternetConnection(2);
+    bool ok = Device::get().testInternetConnection(2);
+    // (a disconnect that was asked for meanwhile doesn't wait for the others)
+    for (int i = 1; i < attempts && !ok && !disconnectRequested; i++)
+        ok = Device::get().testInternetConnection(2);
+    connected = ok;
+    checkedOffline = !connected;
     if (oldstatus != connected)
         emit connectionStatusChanged(connected);
 
     return connected;
+}
+
+bool NetworkManager::isNoAnswer(const Error &error)
+{
+    return (error.code == Error::Network || error.code == Error::Timeout) && error.httpStatus == 0;
+}
+
+bool NetworkManager::isOffline() const
+{
+    return checkedOffline && !connectingWifi;
+}
+
+bool NetworkManager::mayBeOffline(const Error &error) const
+{
+    // in this order: a check writes connected before it ends
+    bool checking = checkingConnection;
+    return error.code == Error::Offline || !connected || (checking && isNoAnswer(error));
+}
+
+bool NetworkManager::startJob(DownloadJobBase *job, bool needsRequest)
+{
+    if (needsRequest)
+        startAttempt(job, [job]() { job->start(); });
+    else
+        job->start();
+    return !job->hasFailed();
+}
+
+void NetworkManager::startAttempt(DownloadJobBase *job, std::function<void()> attempt)
+{
+    if (isOffline())
+        job->fail(Error::offline());
+    else if (connectingWifi)
+        waitingForConnect.append({job, std::move(attempt)});
+    else
+        attempt();
+}
+
+void NetworkManager::startWaitingJobs()
+{
+    // (they wait again if another connect started meanwhile)
+    const auto waiting = std::exchange(waitingForConnect, {});
+    for (const auto &entry : waiting)
+        if (entry.job && !entry.job->isFinished())
+            startAttempt(entry.job, entry.attempt);
+}
+
+void NetworkManager::watchConnection(DownloadJobBase *job)
+{
+    // its retries and restarts too
+    job->attemptGate = [self = QPointer<NetworkManager>(this)](DownloadJobBase *job, std::function<void()> attempt)
+    {
+        if (self)
+            self->startAttempt(job, std::move(attempt));
+        else
+            attempt();
+    };
+
+    connect(job, &DownloadJobBase::downloadError, this,
+            [this, job]()
+            {
+                if (isNoAnswer(job->error))
+                    checkConnectionAsync();
+            });
+}
+
+void NetworkManager::checkConnectionAsync()
+{
+    // without a connection there's nothing to notice, a connect checks it anyway
+    if (!connected || connectingWifi || checkingConnection)
+        return;
+    const qint64 minCheckIntervalMs = 30 * 1000;
+    if (lastConnectionCheck.isValid() && lastConnectionCheck.elapsed() < minCheckIntervalMs)
+        return;
+
+    lastConnectionCheck.start();
+    checkingConnection = true;
+    QMetaObject::invokeMethod(
+        wifiWorker,
+        [this]()
+        {
+            // not after a disconnect that came first. One lost answer mustn't make the app offline: it stays so
+            // until the user connects again
+            if (connected)
+                checkInternetConnection(3);
+            checkingConnection = false;
+        },
+        Qt::QueuedConnection);
 }
 
 bool NetworkManager::isBusy() const
@@ -163,6 +287,15 @@ bool NetworkManager::isDownloading(const QString &localPath) const
 {
     auto job = fileDownloads.value(localPath).toStrongRef();
     return job && !job->isFinished();
+}
+
+bool NetworkManager::isDownloadingInto(const QString &directory) const
+{
+    for (auto it = fileDownloads.lowerBound(directory); it != fileDownloads.cend() && it.key().startsWith(directory);
+         ++it)
+        if (auto job = it.value().toStrongRef(); job && !job->isFinished())
+            return true;
+    return false;
 }
 
 QString NetworkManager::fixUrl(const QString &url) const
@@ -191,9 +324,9 @@ QSharedPointer<DownloadBufferJob> NetworkManager::download(DownloadRequest reque
     auto job = QSharedPointer<DownloadBufferJob>(new DownloadBufferJob(networkManager, request),
                                                  &QObject::deleteLater);
 
-    job->start();
-
-    emit activity();
+    watchConnection(job.get());
+    if (startJob(job.get()))
+        emit activity();
     return job;
 }
 
@@ -220,9 +353,9 @@ QSharedPointer<DownloadFileJob> NetworkManager::startFileDownload(DownloadFileJo
                                                });
 
     fileDownloads.insert(job->filepath, job.toWeakRef());
-    job->start();
-
-    emit activity();
+    watchConnection(newJob);
+    if (startJob(newJob, newJob->overwrite || !QFile::exists(newJob->filepath)))
+        emit activity();
     return job;
 }
 
@@ -233,7 +366,8 @@ QSharedPointer<DownloadFileJob> NetworkManager::downloadAsFile(const QString &ur
 
 }
 
-QSharedPointer<DownloadFileJob> NetworkManager::downloadAsFile(DownloadRequest request, const QString &localPath)
+QSharedPointer<DownloadFileJob> NetworkManager::downloadAsFile(DownloadRequest request, const QString &localPath,
+                                                               bool overwrite)
 {
     if (auto job = runningFileDownload(localPath))
         return job;
@@ -241,7 +375,7 @@ QSharedPointer<DownloadFileJob> NetworkManager::downloadAsFile(DownloadRequest r
     request.url = fixUrl(request.url);
     qDebug() << "Downloading as file:" << request.url;
 
-    return startFileDownload(new DownloadFileJob(networkManager, request, localPath));
+    return startFileDownload(new DownloadFileJob(networkManager, request, localPath, overwrite));
 }
 
 QSharedPointer<DownloadFileJob> NetworkManager::downloadAsScaledImage(const ImageLink &image,
@@ -277,10 +411,15 @@ QSharedPointer<DownloadFileJob> NetworkManager::downloadAsScaledImage(const Imag
             [sjob, this]() { emit downloadedImage(sjob->filepath, sjob->resultImage); });
     connect(sjob, &DownloadJobBase::completed, this, [keepAlive]() { keepAlive->clear(); });
     connect(sjob, &DownloadJobBase::downloadError, this,
-            [keepAlive, url = image.url, this]()
+            [keepAlive, sjob, url = image.url, this]()
             {
+                // the link is fine when the page couldn't be saved, the download was cancelled or not tried
+                // (offline)
+                bool linkFailed = sjob->error.code != Error::Storage && !sjob->error.isCancelled() &&
+                                  sjob->error.code != Error::Offline;
                 keepAlive->clear();
-                emit imageDownloadFailed(url);
+                if (linkFailed)
+                    emit imageDownloadFailed(url);
             });
 
     return job;

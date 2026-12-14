@@ -30,7 +30,8 @@ SourceUpdateDialog::SourceUpdateDialog(QWidget *parent)
         button->setFocusPolicy(Qt::NoFocus);
     }
     connect(yesButton, &QPushButton::clicked, this, &QDialog::accept);
-    connect(noButton, &QPushButton::clicked, this, &QDialog::reject);
+    // not Rejected, that is a tap outside
+    connect(noButton, &QPushButton::clicked, this, [this]() { done(NoAnswer); });
 
     auto buttons = new QHBoxLayout();
     buttons->addWidget(noButton);
@@ -42,7 +43,8 @@ SourceUpdateDialog::SourceUpdateDialog(QWidget *parent)
     layout->addLayout(buttons);
 }
 
-bool SourceUpdateDialog::ask(const QString &title, const QString &text, const QString &yes, const QString &no)
+std::optional<bool> SourceUpdateDialog::ask(const QString &title, const QString &text, const QString &yes,
+                                            const QString &no)
 {
     busy = false;
     titleLabel->setText(title);
@@ -52,7 +54,12 @@ bool SourceUpdateDialog::ask(const QString &title, const QString &text, const QS
     yesButton->show();
     noButton->show();
     adjustSize();
-    return exec() == Accepted;
+    int result = exec();
+    if (result == Accepted)
+        return true;
+    if (result == NoAnswer)
+        return false;
+    return std::nullopt;
 }
 
 void SourceUpdateDialog::showBusy(const QString &title, const QString &text)

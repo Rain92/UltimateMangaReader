@@ -15,6 +15,8 @@ public:
     void clearImage();
     void showErrorImage();
     void setVOffset(int y);
+    // The last touch (or the one that goes on) moved the page, a tall one.
+    bool hasScrolled() const { return scrolled; }
 
 protected:
     virtual void paintEvent(QPaintEvent *) override;
@@ -28,6 +30,8 @@ private:
 
     int lastY;
     int vOffset;
+    // the last touch moved the page (a tall one), its refreshes were fast ones
+    bool scrolled;
     bool showError;
     QSharedPointer<QImage> image;
     QSharedPointer<QImage> errorImage;

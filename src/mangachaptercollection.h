@@ -20,6 +20,7 @@ public:
     // same url) are kept.
     MergeResult mergeChapters(const MangaChapterCollection &newChapters);
 
-    // The index of the chapter with url, -1 if there is none.
-    int findChapter(const QString &url) const;
+    // The index of the chapter with url, -1 if there is none. Also by a base the source had before in the session
+    // (see SourceUrls): a url taken before its site moved.
+    int findChapter(const QString &sourceId, const QString &url) const;
 };

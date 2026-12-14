@@ -1,8 +1,8 @@
 #include "downloadfilejob.h"
 
 DownloadFileJob::DownloadFileJob(QNetworkAccessManager *networkManager, const DownloadRequest &request,
-                                 const QString &localFilePath)
-    : DownloadJobBase(networkManager, request), filepath(localFilePath), partFile()
+                                 const QString &localFilePath, bool overwrite)
+    : DownloadJobBase(networkManager, request), filepath(localFilePath), overwrite(overwrite), partFile()
 {
 }
 
@@ -20,7 +20,7 @@ DownloadRequest DownloadFileJob::defaultRequest(const QString &url, const HttpHe
 
 void DownloadFileJob::startAttempt()
 {
-    if (QFile::exists(filepath))
+    if (!overwrite && QFile::exists(filepath))
     {
         finishCompleted();
         return;
@@ -53,11 +53,16 @@ void DownloadFileJob::readyRead()
 {
     auto data = reply->readAll();
     if (partFile.write(data) != data.size())
+        abortWith({Error::Storage, "Can't write file: " + partFile.errorString(), 0});
+}
+
+void DownloadFileJob::abortRequests()
+{
+    DownloadJobBase::abortRequests();
+    if (partFile.isOpen())
     {
-        QString error = "Can't write file: " + partFile.errorString();
         partFile.close();
         partFile.remove();
-        abortWith({Error::Storage, error, 0});
     }
 }
 
@@ -101,6 +106,8 @@ void DownloadFileJob::replySucceeded()
     }
 
     // another job may have saved it meanwhile (rename doesn't overwrite)
+    if (overwrite)
+        QFile::remove(filepath);
     if (QFile::exists(filepath))
         partFile.remove();
     else if (!partFile.rename(filepath))

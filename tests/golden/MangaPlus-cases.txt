@@ -18,9 +18,9 @@
   hash: ed390947c58d454b
   refetch: 10 chapters, hash 2b88ab62e96dbf98
   chapter 0: Chapter 1: Start | api/manga_viewer_v3?chapter_id=11&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=11&split=yes&img_quality=super_high&clang=eng
+    pages: 0
   chapter 9: Chapter 8 | api/manga_viewer_v3?chapter_id=22&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=22&split=yes&img_quality=super_high&clang=eng
+    pages: 0
 === subscription | https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1002&clang=eng
   title: subscription
   url: https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1002&clang=eng
@@ -50,9 +50,9 @@
   hash: 6ab0d01513d108a3
   refetch: 2 chapters, hash 6ab0d01513d108a3
   chapter 0: #001 - A | api/manga_viewer_v3?chapter_id=41&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=41&split=yes&img_quality=super_high&clang=eng
+    pages: 0
   chapter 1: #002 - B | api/manga_viewer_v3?chapter_id=42&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=42&split=yes&img_quality=super_high&clang=eng
+    pages: 0
 === completed-text | https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1004&clang=eng
   title: completed-text
   url: https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1004&clang=eng
@@ -69,9 +69,9 @@
   hash: 1e2b780a42b7d06a
   refetch: 2 chapters, hash 91c637cfc4f579ac
   chapter 0: #001 - A | api/manga_viewer_v3?chapter_id=51&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=51&split=yes&img_quality=super_high&clang=eng
+    pages: 0
   chapter 1: #002 - B | api/manga_viewer_v3?chapter_id=52&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=52&split=yes&img_quality=super_high&clang=eng
+    pages: 0
 === award | https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1005&clang=eng
   title: award
   url: https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1005&clang=eng
@@ -87,7 +87,7 @@
   hash: bc7a566ddcd6826b
   refetch: 1 chapters, hash bc7a566ddcd6826b
   chapter 0: Bronze Award: Award | api/manga_viewer_v3?chapter_id=61&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=61&split=yes&img_quality=super_high&clang=eng
+    pages: 0
 === schedules | https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1006&clang=eng
   title: schedules
   url: https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1006&clang=eng
@@ -104,9 +104,9 @@
   hash: 99053775475f6e14
   refetch: 2 chapters, hash 99053775475f6e14
   chapter 0: #001 - A | api/manga_viewer_v3?chapter_id=71&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=71&split=yes&img_quality=super_high&clang=eng
+    pages: 0
   chapter 1: #002 - B | api/manga_viewer_v3?chapter_id=72&split=yes&img_quality=super_high&clang=eng
-    pages: ERROR Download error: Not in the fixtures: https://jumpg-webapi.tokyo-cdn.com/api/manga_viewer_v3?chapter_id=72&split=yes&img_quality=super_high&clang=eng
+    pages: 0
 === pages | https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1007&clang=eng
   title: pages
   url: https://jumpg-webapi.tokyo-cdn.com/api/title_detailV3?title_id=1007&clang=eng

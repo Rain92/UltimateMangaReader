@@ -1,5 +1,7 @@
 #include "mainwidget.h"
 
+#include <QWindow>
+
 #include "device.h"
 
 #include "ui_mainwidget.h"
@@ -13,6 +15,7 @@ MainWidget::MainWidget(QWidget *parent)
       virtualKeyboard(new VirtualKeyboard(this)),
       errorMessageWidget(new ErrorMessageWidget(this)),
       powerButtonTimer(new QTimer(this)),
+      shown(false),
       sourceUpdatesChecked(false),
       pendingSourceUpdate()
 {
@@ -36,14 +39,23 @@ MainWidget::MainWidget(QWidget *parent)
     sourceUpdateDialog = new SourceUpdateDialog(this);
     sourceRepositoryDialog = new SourceRepositoryDialog(this);
 
-    // the hardware keys (power button, sleep cover) go to the open dialog, from where they reach the main widget
+    // The hardware keys (power button, sleep cover) go to the open dialog, from where they reach the main
+    // widget. An update of the sources that was found while one was open is offered when it is closed.
     for (QDialog *dialog : {static_cast<QDialog *>(updateMangaListsDialog), static_cast<QDialog *>(wifiDialog),
                             static_cast<QDialog *>(downloadMangaChaptersDialog),
                             static_cast<QDialog *>(downloadStatusDialog), static_cast<QDialog *>(menuDialog),
                             static_cast<QDialog *>(settingsDialog), static_cast<QDialog *>(clearCacheDialog),
                             static_cast<QDialog *>(aboutDialog), static_cast<QDialog *>(sourceUpdateDialog),
                             static_cast<QDialog *>(sourceRepositoryDialog), ui->mangaReaderWidget->gotoDialog()})
+    {
         dialog->installEventFilter(this);
+        QObject::connect(dialog, &QDialog::finished, this,
+                         [this]()
+                         {
+                             if (pendingSourceUpdate)
+                                 QTimer::singleShot(0, this, &MainWidget::offerSourceUpdate);
+                         });
+    }
 
     QObject::connect(menuDialog, &MenuDialog::finished, this,
                      [this](int b) { menuDialogButtonPressed(static_cast<MenuButton>(b)); });
@@ -52,6 +64,15 @@ MainWidget::MainWidget(QWidget *parent)
     QObject::connect(clearCacheDialog, &ClearCacheDialog::finished, this,
                      [this](int l)
                      {
+                         // it is next to the buttons that only clear the cache, and can't be undone
+                         if (l == ClearAll)
+                         {
+                             auto sure = sourceUpdateDialog->ask(
+                                 "Clear downloads", "Delete all favorites and the reading progress too?",
+                                 "Delete", "Cancel");
+                             if (!sure.value_or(false))
+                                 return;
+                         }
                          if (l >= ClearImages)
                              core->clearDownloadCache(static_cast<ClearDownloadCacheLevel>(l));
                      });
@@ -62,6 +83,11 @@ MainWidget::MainWidget(QWidget *parent)
     QObject::connect(downloadMangaChaptersDialog, &DownloadMangaChaptersDialog::downloadConfirmed, this,
                      [this](auto m, auto f, auto t)
                      {
+                         if (core->networkManager->isOffline())
+                         {
+                             showErrorMessage(Error::offline().message);
+                             return;
+                         }
                          downloadStatusDialog->open();
                          core->mangaChapterDownloadManager->downloadMangaChapters(m, f, t);
                      });
@@ -90,15 +116,22 @@ MainWidget::MainWidget(QWidget *parent)
                          ui->toolButtonWifiIcon->setIcon(icon);
                      });
 
-    // the updates of the sources, when the app is online (the first connect, or soon after the start)
+    // the updates of the sources, when the app is online (the first connect)
     QObject::connect(core->networkManager, &NetworkManager::connectionStatusChanged, this,
                      [this](bool connected)
                      {
                          if (connected)
                              checkSourceUpdates();
                      });
-    if (core->networkManager->connected)
-        QTimer::singleShot(3000, this, [this]() { checkSourceUpdates(); });
+
+    // the favorites on the screen (e.g. after waking up on that tab) are checked once connected, like when the list
+    // is shown (not twice: the manager skips the ones it checked a moment ago)
+    QObject::connect(core->networkManager, &NetworkManager::wifiConnectFinished, this,
+                     [this](bool connected)
+                     {
+                         if (connected && ui->stackedWidget->currentIndex() == FavoritesTab)
+                             core->favoritesManager->updateInfos();
+                     });
 
     // MangaChapterDownloadManager
     QObject::connect(core->mangaChapterDownloadManager, &MangaChapterDownloadManager::error, this,
@@ -140,11 +173,15 @@ MainWidget::MainWidget(QWidget *parent)
     QObject::connect(core->mangaController, &MangaController::currentMangaChanged, this,
                      [this](auto info)
                      {
+                         // the decoded pages of the same manga (opened again, e.g. from favorites) stay valid
+                         bool other = ui->mangaInfoWidget->manga() != info;
                          ui->mangaInfoWidget->setManga(info);
+                         ui->mangaReaderWidget->setCurrentManga(info);
                          bool state = core->favoritesManager->isFavorite(info);
                          ui->mangaInfoWidget->setFavoriteButtonState(state);
                          setWidgetTab(MangaInfoTab);
-                         ui->mangaReaderWidget->clearCache();
+                         if (other)
+                             ui->mangaReaderWidget->clearCache();
                      });
 
     QObject::connect(core->mangaController, &MangaController::completedImagePreloadSignal,
@@ -168,9 +205,9 @@ MainWidget::MainWidget(QWidget *parent)
     ui->homeWidget->setMangaLists(&core->mangaLists);
     ui->homeWidget->setSources(core->sources);
     QObject::connect(ui->homeWidget, &HomeWidget::mangaSourceClicked, core,
-                     [this](const QString &source)
+                     [this](const QString &sourceId)
                      {
-                         core->sources->setCurrent(source);
+                         core->sources->setCurrent(sourceId);
                          core->activity();
                      });
 
@@ -188,16 +225,22 @@ MainWidget::MainWidget(QWidget *parent)
                          ui->mangaInfoWidget->setFavoriteButtonState(newstate);
                      });
 
+    // the index first (it can wait for a page list): the preloads that the reader tab starts are for its neighbours.
+    // The info stays on the screen if the reader can't show it (e.g. offline the chapter isn't downloaded).
     QObject::connect(ui->mangaInfoWidget, &MangaInfoWidget::readMangaClicked, this,
                      [this](auto index)
                      {
-                         setWidgetTab(MangaReaderTab);
-                         core->mangaController->setCurrentIndex(index);
-                         QTimer::singleShot(50, core->mangaController, &MangaController::preloadNeighbours);
+                         if (core->mangaController->setCurrentIndex(index))
+                             setWidgetTab(MangaReaderTab);
                      });
 
+    // the page list of the current chapter might not have loaded when the manga was opened (e.g. offline)
     QObject::connect(ui->mangaInfoWidget, &MangaInfoWidget::readMangaContinueClicked, this,
-                     [this]() { setWidgetTab(MangaReaderTab); });
+                     [this]()
+                     {
+                         if (core->mangaController->showCurrentPage())
+                             setWidgetTab(MangaReaderTab);
+                     });
 
     QObject::connect(ui->mangaInfoWidget, &MangaInfoWidget::downloadMangaClicked, this,
                      [this]()
@@ -239,12 +282,11 @@ MainWidget::MainWidget(QWidget *parent)
     QObject::connect(ui->mangaReaderWidget, &MangaReaderWidget::gotoIndex, core->mangaController,
                      &MangaController::setCurrentIndex);
 
-    // the pages of chapters that are downloaded for later would only push the ones around the current page out
+    // the other pages (e.g. of chapters downloaded for later) would push the ones the reader needs out
     QObject::connect(core->networkManager, &NetworkManager::downloadedImage, ui->mangaReaderWidget,
                      [this](const QString &path, QSharedPointer<QImage> img)
                      {
-                         auto manga = core->mangaController->currentManga;
-                         if (manga && path.startsWith(CONF.mangaimagesdir(manga->sourceName, manga->url)))
+                         if (core->mangaController->isNearCurrentPage(path))
                              ui->mangaReaderWidget->addImageToCache(path, img);
                      });
 
@@ -263,10 +305,20 @@ MainWidget::MainWidget(QWidget *parent)
 
     QObject::connect(core->suspendManager, &SuspendManager::suspending, this, &MainWidget::onSuspend);
     QObject::connect(core->suspendManager, &SuspendManager::resuming, this, &MainWidget::onResume);
+    // a press while going to sleep, whose release only comes after the wake, would close the app right then
+    QObject::connect(core->suspendManager, &SuspendManager::enteringSuspend, powerButtonTimer, &QTimer::stop);
+
+    // a source that didn't load would only be missing
+    if (!core->sourceLoadErrors.isEmpty())
+        QTimer::singleShot(1000, this, [this]() { showErrorMessage(core->sourceLoadErrors.join('\n')); });
 }
 
 MainWidget::~MainWidget()
 {
+    // the widgets and dialogs keep pointers into the core: they go first
+    while (auto widget = findChild<QWidget *>(QString(), Qt::FindDirectChildrenOnly))
+        delete widget;
+    delete core;
     delete ui;
 }
 
@@ -285,16 +337,16 @@ void MainWidget::adjustUI()
     ui->toolButtonWifiIcon->setIconSize(QSize(SIZES.wifiIconSize, SIZES.wifiIconSize));
 
     ui->labelTitle->setStyleSheet("font-size: 16pt");
-
-    QSize screen = Device::get().screenSize();
-    if (screen.isValid())
-        this->resize(screen);
 }
 
 void MainWidget::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
     updateDitheringMode();
+
+    // not again when the window is restored (desktop), the wakeups resume through the SuspendManager
+    if (std::exchange(shown, true))
+        return;
 
     QTimer::singleShot(500, this, &MainWidget::onResume);
 
@@ -343,16 +395,15 @@ bool MainWidget::buttonReleaseEvent(QKeyEvent *event)
     {
         qDebug() << "Powerkey release";
         powerButtonTimer->stop();
+        core->suspendManager->powerKeyReleased();
 
-        if (!core->suspendManager->sleeping)
-            core->suspendManager->suspend();
-        else
-            core->suspendManager->resume();
+        // handled: through the filter of the home widget it would reach event() too
+        return true;
     }
     else if (event->key() == Device::get().sleepCoverKey())
     {
         qDebug() << "Sleepcover opened";
-        core->suspendManager->resume();
+        core->suspendManager->sleepCover(false);
 
         return true;
     }
@@ -369,14 +420,16 @@ bool MainWidget::buttonPressEvent(QKeyEvent *event)
     if (event->key() == Device::get().powerKey())
     {
         qDebug() << "Powerkey press";
-        powerButtonTimer->start(2000);
+        // held for 2 s it closes the app, not when the press is ignored (e.g. in a bag with the sleep cover closed)
+        if (core->suspendManager->powerKeyPressed())
+            powerButtonTimer->start(2000);
 
         return true;
     }
     else if (event->key() == Device::get().sleepCoverKey())
     {
         qDebug() << "Sleepcover closed";
-        core->suspendManager->suspend();
+        core->suspendManager->sleepCover(true);
 
         return true;
     }
@@ -386,12 +439,20 @@ bool MainWidget::buttonPressEvent(QKeyEvent *event)
 
 void MainWidget::timerTick()
 {
-    // low battery guard
-    if (Device::get().batteryLevel() < 10 && !Device::get().isCharging())
+    // low battery guard (not when the level is unknown)
+    int batteryLevel = Device::get().batteryLevel();
+    if (batteryLevel >= 0 && batteryLevel < 10 && !Device::get().isCharging())
+    {
         close();
+        return;
+    }
 
     ui->batteryIcon->updateIcon();
     ui->mangaReaderWidget->updateMenuBar();
+
+    // one that was found while something else was shown, after the caller (e.g. onResume) is done
+    if (pendingSourceUpdate)
+        QTimer::singleShot(0, this, &MainWidget::offerSourceUpdate);
 }
 
 void MainWidget::onSuspend()
@@ -399,20 +460,43 @@ void MainWidget::onSuspend()
     core->enableTimers(false);
     wifiDialog->cancel();
     screensaverDialog->showRandomScreensaver();
+    QTimer::singleShot(0, this, &MainWidget::checkInputBlocked);
 
     disableFrontLight();
 
-    core->networkManager->disconnectWifi();
+    // the WiFi is switched off after the screensaver is on the screen (SuspendManager), the wait for a running
+    // connect would hold it up
 }
 
 void MainWidget::onResume()
 {
     screensaverDialog->close();
+    QTimer::singleShot(0, this, &MainWidget::checkInputBlocked);
     core->enableTimers(true);
+    // the low battery guard of the first tick closed the app, the exit would wait for a connect
+    if (!isVisible())
+        return;
 
     // in the background, connecting takes seconds when the WiFi was off. The dialog only shows up if it fails.
     wifiDialog->connect();
-    QTimer::singleShot(200, this, &MainWidget::setupFrontLight);
+    // not if it went to sleep again meanwhile
+    QTimer::singleShot(200, this,
+                       [this]()
+                       {
+                           if (!core->suspendManager->isSleeping())
+                               setupFrontLight();
+                       });
+}
+
+// Logs a state in which Qt drops the input: a hidden window that is still modal blocks the others (the screensaver,
+// when it was opened again in the middle of its close), or the screensaver (a popup, it gets all input) is shown
+// while the app is awake.
+void MainWidget::checkInputBlocked()
+{
+    if (auto modal = QGuiApplication::modalWindow(); modal && !modal->isVisible())
+        qWarning() << "A hidden modal window blocks the input:" << modal;
+    if (screensaverDialog->isVisible() && !core->suspendManager->isSleeping())
+        qWarning() << "The screensaver is shown while the app is awake";
 }
 
 void MainWidget::setupVirtualKeyboard()
@@ -545,7 +629,6 @@ void MainWidget::setWidgetTab(WidgetTab tab)
             QTimer::singleShot(50, core->mangaController, &MangaController::preloadNeighbours);
             break;
     }
-    ui->frameHeader->repaint();
 
     ui->batteryIcon->updateIcon();
     ui->stackedWidget->setCurrentIndex(tab);
@@ -575,9 +658,10 @@ Task<> MainWidget::checkSourceUpdates(bool reportErrors)
     {
         qDebug() << "Couldn't check for updates of the sources:" << changes.error().message;
         if (reportErrors)
-            showErrorMessage("Couldn't read the sources repository: " + changes.error().message);
+            showErrorMessage("Couldn't read the sources repository: " + changes.error().userMessage());
         // the next connect tries again
-        if (changes.error().code == Error::Network || changes.error().code == Error::Timeout)
+        auto code = changes.error().code;
+        if (code == Error::Network || code == Error::Timeout || code == Error::Offline)
             sourceUpdatesChecked = false;
         co_return;
     }
@@ -610,34 +694,46 @@ void MainWidget::offerSourceUpdate()
         return;
     auto changes = *std::exchange(pendingSourceUpdate, std::nullopt);
 
+    // a tap outside is Later
     if (!sourceUpdateDialog->ask("Source updates", changes.summary() + ".\n\nUpdate the sources now?", "Update",
-                                 "Later"))
+                                 "Later")
+             .value_or(false))
         return;
 
     // the favorites of the removed sources stay (without the source) if the user wants
     QStringList withFavorites;
     int favorites = 0;
-    for (const auto &name : std::as_const(changes.removed))
-        if (int count = core->favoritesManager->countOf(name))
+    for (const auto &entry : std::as_const(changes.removed))
+        if (int count = core->favoritesManager->countOf(entry.id))
         {
-            withFavorites.append(name);
+            withFavorites.append(entry.name);
             favorites += count;
         }
     bool keepFavorites = true;
     if (favorites > 0)
-        keepFavorites = sourceUpdateDialog->ask(
+    {
+        auto keep = sourceUpdateDialog->ask(
             "Removed sources",
             QString("%1 %2 removed from the repository. Keep %3 favorite%4 (without the source)?")
                 .arg(withFavorites.join(", "), withFavorites.size() == 1 ? "was" : "were")
                 .arg(favorites)
                 .arg(favorites == 1 ? "" : "s"),
             "Keep", "Remove");
+        // a tap outside isn't an answer: the update waits, like with Later
+        if (!keep)
+            return;
+        keepFavorites = *keep;
+    }
 
     sourceUpdateDialog->showBusy("Source updates", "Updating the sources...");
     auto result = core->updateSources(changes, keepFavorites).wait();
     sourceUpdateDialog->finish();
     if (!result)
-        showErrorMessage("Couldn't update the sources: " + result.error().message);
+        showErrorMessage("Couldn't update the sources: " + result.error().userMessage());
+
+    // the favorites of the removed sources can be gone
+    if (auto manga = core->mangaController->currentManga)
+        ui->mangaInfoWidget->setFavoriteButtonState(core->favoritesManager->isFavorite(manga));
 }
 
 void MainWidget::readerGoBack()

@@ -11,7 +11,8 @@
 // after this the waits of a script go through the event loop (shouldYield())
 static const int yieldSliceMs = 50;
 
-static const char *codeNames[] = {"failed", "network", "timeout", "cancelled", "http", "parse", "notfound", "storage"};
+static const char *codeNames[] = {"failed", "network", "timeout", "cancelled", "http", "parse", "notfound", "storage",
+                                   "offline"};
 
 static int runProtected(lua_State *L)
 {

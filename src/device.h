@@ -23,6 +23,8 @@ public:
     virtual bool needsVirtualKeyboard() const = 0;
     virtual int powerKey() const = 0;
     virtual int sleepCoverKey() const = 0;
+    // The state of the sleep cover now, false without one.
+    virtual bool isSleepCoverClosed() const = 0;
 
     // --- frontlight
     struct Frontlight
@@ -45,13 +47,26 @@ public:
     virtual void setCpuBoost(bool on) = 0;
 
     // --- battery
+    // In percent, -1 if it isn't known.
     virtual int batteryLevel() const = 0;
     virtual bool isCharging() const = 0;
 
     // --- power
-    // Suspends to RAM, returns when the device woke up again (after resumed()).
-    virtual bool suspend() = 0;
-    // After a suspend.
+    // Tells the kernel that a suspend follows (SuspendManager waits a moment before it calls suspend()).
+    virtual bool prepareSuspend() = 0;
+    enum class SuspendResult
+    {
+        Suspended,
+        // the hardware isn't ready for a moment, e.g. the Kobo's e-ink power chip for ~10 s after a screen update
+        RetrySoon,
+        // e.g. while USB is connected
+        Failed,
+    };
+    // Suspends to RAM, returns when the device woke up again. resumed() follows later, when the app wakes up (the
+    // power key released or the sleep cover opened). The buttons pressed meanwhile are dropped: in here before the
+    // suspend, and during an attempt that failed. The press that woke the device up is kept.
+    virtual SuspendResult suspend() = 0;
+    // When the app wakes up: after a suspend, also after one that failed or was cancelled after prepareSuspend().
     virtual void resumed() = 0;
     // Standby: the WiFi chip stays associated, a tap wakes the device up (~0.3 s).
     virtual bool standbySupported() const = 0;
@@ -64,6 +79,8 @@ public:
     virtual void enableWifi() = 0;
     virtual void disableWifi() = 0;
     virtual bool testInternetConnection(int timeoutSeconds) = 0;
-    // Of the CA certificates for TLS, empty for the ones of the system.
+
+    // --- tls
+    // Of the CA certificates, empty for the ones of the system. Asked once, when the network manager is created.
     virtual QString caCertificatesPath() const = 0;
 };

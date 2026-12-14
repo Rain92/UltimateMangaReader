@@ -52,10 +52,12 @@ private:
     bool supported;
     bool inhibited;
     int failures;
+    // bootTimeMs() of the last failed attempt
+    qint64 lastFailureMs;
     int maxSleepSeconds;
     QTimer idleTimer;
 
-    int delayMs() const;
+    int retryDelayMs() const;
     void idleTimeout();
     bool enterStandby(int wakeAfterSeconds);
 };

@@ -154,35 +154,18 @@ QCheckBox::indicator:unchecked
 }
 
 
-QLineEdit, QSpinBox, QDoubleSpinBox
+QLineEdit, QSpinBox
 {
   background-color:white;
   border:1px solid black;
   padding: 2px;
 }
-QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus
+QLineEdit:focus, QSpinBox:focus
 {
   border: 1px solid black;
   padding: 1px;
 }
-QLineEdit:edit-focus, QSpinBox:edit-focus, QDoubleSpinBox:edit-focus
-{
-  border: 3px solid black;
-  padding: 0px;
-}
-
-QTextEdit
-{
-  background-color:transparent;
-  border:1px solid black;
-  padding: 1px;
-}
-QTextEdit:focus
-{
-  border: 1px solid black;
-  padding: 1px;
-}
-QTextEdit:edit-focus
+QLineEdit:edit-focus, QSpinBox:edit-focus
 {
   border: 3px solid black;
   padding: 0px;
@@ -210,27 +193,6 @@ QComboBox::drop-down
 {
   border-width:1px;
 }
-QComboBox::down-arrow {
-  image:url(:/down-arrow.png);
-  padding-top: 2px;
-  padding-right: 5px;
-  padding-bottom: 2px;
-  padding-left: 0px;
-}
-QComboBox::down-arrow:focus
-{
-  padding-top: 0px;
-  padding-right: 0px;
-  padding-bottom: 0px;
-  padding-left: 0px;
-}
-QTreeView {
-    padding: 2px;
-    border: 1px solid black;
-    background: white;
-    outline: none;
-    font-size: 10pt;
-}
 QListView {
     padding: 6px;
     border: 1px solid black;
@@ -238,25 +200,9 @@ QListView {
     outline: none;
     font-size: 12pt;
 }
-QTreeView:focus, QTableView:focus {
-    padding: 1px;
-    border: 1px solid black;
-}
-QTreeView:edit-focus, QListView:edit-focus, QTableView:edit-focus {
+QListView:edit-focus {
     padding: 0px;
     border: 3px solid black;
-}
-QTreeView::branch:has-children:!has-siblings:closed,
-QTreeView::branch:closed:has-children:has-siblings
-{
-    border-image: none;
-    image: url(:/plus.png);
-}
-QTreeView::branch:open:has-children:!has-siblings,
-QTreeView::branch:open:has-children:has-siblings
-{
-    border-image: none;
-    image: url(:/minus.png);
 }
 
 QPushButton
@@ -363,4 +309,33 @@ QProgressBar::chunk {
     color: white;
 }
 
-
+QDialog#GotoDialog
+{
+    border: none;
+    border-top: 2px solid black;
+}
+QLabel#labelChapter, QLabel#labelPage, QLabel#labelChapterMax, QLabel#labelPageMax
+{
+    font-size: 13pt;
+}
+QLabel#labelChapter, QLabel#labelPage
+{
+    padding: 0px 6px;
+}
+QLabel#labelChapter[active="true"], QLabel#labelPage[active="true"]
+{
+    background: black;
+    color: white;
+}
+QLabel#labelChapterValue, QLabel#labelPageValue
+{
+    font-size: 13pt;
+    font-weight: bold;
+    border: 1px solid black;
+    padding: 2px;
+}
+QLabel#labelChapterValue[active="true"], QLabel#labelPageValue[active="true"]
+{
+    border: 3px solid black;
+    padding: 0px;
+}

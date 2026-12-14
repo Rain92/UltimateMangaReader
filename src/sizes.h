@@ -44,6 +44,6 @@ public:
     const int downloadStatusDialogHeight = mmToPx(60);
     const int sourceUpdateDialogWidth = mmToPx(80);
 
-    const float readerPageSideThreshold = 0.4;
+    const float readerPageSideThreshold = 0.3;
     const float readerBottomMenuThreshold = 0.1;
 };

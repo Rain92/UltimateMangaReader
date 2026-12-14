@@ -24,17 +24,27 @@ public:
     QSharedPointer<MangaInfo> currentManga;
     MangaIndexTraverser currentIndex;
 
-    // Returns false if the reader can't show it (e.g. it has no chapters, the page list didn't load).
+    // Returns false if the reader can't show it (e.g. it has no chapters, the page list didn't load, offline its
+    // page isn't downloaded).
     bool setCurrentManga(QSharedPointer<MangaInfo> mangaInfo);
 
-    void setCurrentIndex(const MangaIndex &index);
+    // Returns false if it stays (the error is emitted; offline at a page that isn't downloaded), also without an
+    // error when another manga was opened or the chapters moved while it waited for the page list.
+    bool setCurrentIndex(const MangaIndex &index);
     void advanceMangaPage(PageTurnDirection direction);
+    // Loads the page list of the current chapter if needed and shows the current page (e.g. its open failed).
+    // Returns false if it can't (the error is emitted), also without an error when there is no manga or another
+    // one was opened while the page list loaded.
+    bool showCurrentPage();
 
     void preloadNeighbours();
     void preloadImage(QSharedPointer<MangaInfo> manga, const MangaIndex &index);
 
-    void preloadPopular();
     void cancelAllPreloads();
+
+    // Whether the page file is the current page or one of the neighbours that are preloaded (the pages of a
+    // chapter whose page list isn't loaded yet don't count).
+    bool isNearCurrentPage(const QString &path) const;
 
 signals:
     void indexMovedOutOfBounds();
@@ -49,6 +59,8 @@ signals:
 private:
     void completedImagePreload(const QString &, const QString &path);
     Result<> assurePagesLoaded();
+    // Offline only the downloaded pages can be shown (the others would need a download): the reader stays.
+    Result<> checkAvailable(const MangaIndex &index) const;
     void currentIndexChangedInternal(bool preload);
     void chaptersMoved();
     void updateCurrentImage();
@@ -62,11 +74,15 @@ private:
     bool preloading;
     bool preloadAgain;
     bool turning;
+    // counts the times currentIndex was replaced (another manga, chapters that moved), for the waits that move it
+    quint64 indexGeneration;
+    // counts the times the preloads became stale (another page, cancelAllPreloads()), for the waits of a pass
+    quint64 preloadGeneration;
     // the reading progress is written a moment after the last page turn
     QTimer progressTimer;
 
-    // Pages that are missing on the server would be requested again (with retries) on every page turn and
-    // hold up the preloads behind them: they are skipped for a while. Opening them still tries.
-    QElapsedTimer clock;
+    // Pages that are missing on the server (or whose image can't be resolved) would be requested again (with
+    // retries) on every page turn and hold up the preloads behind them: they are skipped for a while (also in
+    // standby, StandbyManager::bootTimeMs()), until the connection comes back. Opening them still tries.
     QHash<QString, qint64> failedDownloads;
 };

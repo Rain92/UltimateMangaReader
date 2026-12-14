@@ -18,19 +18,15 @@ SOURCES += \
     capture.cpp \
     fixtures.cpp \
     flowtests.cpp \
+    imagetests.cpp \
     indextool.cpp \
     jobtests.cpp \
+    livecheck.cpp \
     main.cpp \
+    powertests.cpp \
     scripttests.cpp \
     storagetests.cpp \
 
 HEADERS += \
     fixtures.h \
     harness.h \
-
-kobo {
-    LIBS += -lturbojpeg -lpng -lwebp -lrt
-} else {
-    CONFIG += link_pkgconfig
-    PKGCONFIG += libturbojpeg libpng libwebp
-}

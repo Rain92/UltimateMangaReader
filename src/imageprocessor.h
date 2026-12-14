@@ -58,8 +58,8 @@ public:
 signals:
     // The page is processed (a null image if that failed), it is saved next.
     void processed(quint64 id, const QImage &image);
-    // The page is saved, a null image if it couldn't be processed or saved.
-    void finished(quint64 id, const QImage &image);
+    // The request is done: the processed page (a null image if that failed) and whether it was saved.
+    void finished(quint64 id, const QImage &image, bool saved);
 
 private:
     QThread thread;

@@ -58,6 +58,10 @@ public:
     explicit MangaSourceBase(NetworkManager *networkManager);
     virtual ~MangaSourceBase() = default;
 
+    // identifies it, also in the user's data (the cache, the favorites, the manga lists, the settings): the id of
+    // its entry in the index of the sources, which stays when the source is renamed
+    QString id;
+    // how the app shows it
     QString name;
     // the urls of a manga list without absolute urls are relative to it
     QString baseUrl;
@@ -84,11 +88,23 @@ public:
 
     // The headers of the source's requests to url (e.g. the Referer an image host wants).
     HttpHeaders requestHeaders(const QString &url) const;
+    // Gives its cookies to the network manager, when the app takes the source (see SourceRegistry): a source that
+    // is only loaded, e.g. to check an update, doesn't set them.
+    void addCookies() const;
 
 protected:
+    struct Cookie
+    {
+        // also for its subdomains
+        QString domain;
+        QByteArray name, value;
+    };
+
     NetworkManager *networkManager;
     // e.g. the Referer the image hosts want
     HeaderRules headerRules;
+    // e.g. the settings a site keeps in a cookie
+    QList<Cookie> cookies;
 
     // The downloads of the source, with its headers (before the request's own ones).
     QSharedPointer<DownloadBufferJob> download(DownloadRequest request);

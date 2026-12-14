@@ -33,6 +33,8 @@ class VirtualKeyboard : public QWidget
     std::vector<VirtualKey> keys;
 
     VirtualKey* pLastKey;
+    // the one under the press, which its release releases
+    VirtualKey* pPressedKey;
     int shiftKeyIndex;
 
     bool isShift;

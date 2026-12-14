@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QEventLoop>
 #include <QPointer>
 #include <QSharedPointer>
@@ -40,7 +41,6 @@ namespace detail
 struct TaskStateBase
 {
     bool done = false;
-    std::exception_ptr exception;
     // run when it finished: the coroutines and the blocking waits that wait for it
     QList<std::function<void()>> waiters;
 
@@ -58,22 +58,13 @@ struct TaskState : TaskStateBase
 {
     std::optional<T> value;
 
-    T result() const
-    {
-        if (exception)
-            std::rethrow_exception(exception);
-        return *value;
-    }
+    T result() const { return *value; }
 };
 
 template <>
 struct TaskState<void> : TaskStateBase
 {
-    void result() const
-    {
-        if (exception)
-            std::rethrow_exception(exception);
-    }
+    void result() const {}
 };
 
 template <typename T>
@@ -99,7 +90,25 @@ struct TaskPromiseBase
     };
     FinalAwaiter final_suspend() noexcept { return {}; }
 
-    void unhandled_exception() { state->exception = std::current_exception(); }
+    // An exception ends the app where it's caught, with its message: kept in the state, it would be lost for
+    // a task that nobody awaits (the coroutine would just stop), and rethrown in then() it would end the app
+    // anyway, from the noexcept final suspend.
+    void unhandled_exception() noexcept
+    {
+        try
+        {
+            throw;
+        }
+        catch (const std::exception &e)
+        {
+            qCritical() << "Exception in a task:" << e.what();
+        }
+        catch (...)
+        {
+            qCritical() << "Exception in a task";
+        }
+        std::terminate();
+    }
 };
 
 template <typename T>
@@ -185,7 +194,6 @@ private:
     {
         if constexpr (std::is_void_v<T>)
         {
-            state->result();
             f();
         }
         else

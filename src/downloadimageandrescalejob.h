@@ -27,6 +27,7 @@ signals:
 
 protected:
     void resetState() override;
+    void abortRequests() override;
     QString prepareTarget() override;
     void readyRead() override;
     void replySucceeded() override;
@@ -43,11 +44,14 @@ private:
     QString appendUrl;
     std::unique_ptr<QNetworkReply> appendReply;
     int appendRetries;
+    QTimer appendRetryTimer;
+    // held while it waits to try the appendix again, see holdActivity()
+    std::shared_ptr<void> appendRetryHold;
     QByteArray pageData;
 
     void downloadAppendix();
     void appendixFinished();
     void process(const QByteArray &appendData);
     void processingDone(quint64 id, const QImage &image);
-    void processingFinished(quint64 id, const QImage &image);
+    void processingFinished(quint64 id, const QImage &image, bool saved);
 };

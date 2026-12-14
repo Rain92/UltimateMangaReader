@@ -5,7 +5,8 @@
 #include <QGestureRecognizer>
 #include <QPointF>
 
-// Swipes and taps from mouse events (the touch screens deliver synthesized mouse events).
+// Swipes and taps from mouse events (synthesized from the touches on a touch screen). The tap recognizer is
+// only registered without a touch screen, with one Qt's own recognizer makes the taps from the touches.
 class SwipeGestureRecognizer : public QGestureRecognizer
 {
     enum State

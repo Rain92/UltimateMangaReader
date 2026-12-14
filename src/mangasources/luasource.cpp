@@ -285,7 +285,7 @@ static int logMessage(lua_State *L)
 struct UpdateHandle
 {
     QPointer<UpdateProgressToken> token;
-    // the last list, and its titles by the absolute urls (made at the first lookup)
+    // the last list, and its titles by its urls (made at the first lookup)
     MangaList current;
     QString baseUrl;
     QHash<QString, QString> knownTitles;
@@ -302,7 +302,8 @@ static UpdateProgressToken *tokenOf(lua_State *L)
 
 static int updateProgress(lua_State *L)
 {
-    tokenOf(L)->sendProgress(int(luaL_checkinteger(L, 1)));
+    // e.g. 100 * done / total (also 0 / 0, which is nan: 0 then)
+    tokenOf(L)->sendProgress(int(qBound(0.0, luaL_checknumber(L, 1), 100.0)));
     // e.g. a long loop over the mangas, the GUI goes on meanwhile
     if (lua_isyieldable(L) && LuaEngine::shouldYield(L))
     {
@@ -328,16 +329,25 @@ static int updateKnownTitle(lua_State *L)
 {
     tokenOf(L);
     auto handle = static_cast<UpdateHandle *>(lua_touserdata(L, lua_upvalueindex(1)));
-    auto absolute = [handle](const QString &url) { return url.startsWith("http") ? url : handle->baseUrl + url; };
+    const auto &current = handle->current;
+    // keyed by the urls as the list has them (shared, not copies: the lists have up to ~130000 mangas)
     if (handle->knownTitles.isEmpty())
     {
-        const auto &current = handle->current;
         handle->knownTitles.reserve(current.size);
         for (int i = 0; i < current.titles.size() && i < current.urls.size(); i++)
-            handle->knownTitles.insert(current.absoluteUrls ? current.urls[i] : handle->baseUrl + current.urls[i],
-                                       current.titles[i]);
+            handle->knownTitles.insert(current.urls[i], current.titles[i]);
     }
-    auto title = handle->knownTitles.value(absolute(toQString(L, 1)));
+    auto url = toQString(L, 1);
+    if (current.absoluteUrls)
+    {
+        if (!url.startsWith("http"))
+            url.prepend(handle->baseUrl);
+    }
+    else if (url.startsWith(handle->baseUrl))
+    {
+        url.remove(0, handle->baseUrl.size());
+    }
+    auto title = handle->knownTitles.value(url);
     if (title.isEmpty())
         return 0;
     push(L, title);
@@ -410,7 +420,7 @@ static Result<ImageLink> toImageLink(lua_State *L, int index)
     }
     lua_pop(L, 1);
     if (rawField(L, index, "expires") == LUA_TNUMBER)
-        link.expires = lua_tointeger(L, -1);
+        link.expires = qint64(lua_tonumber(L, -1));
     lua_pop(L, 1);
     if (rawField(L, index, "headers") == LUA_TTABLE)
     {
@@ -572,7 +582,7 @@ Result<QSharedPointer<LuaSource>> LuaSource::load(NetworkManager *networkManager
     if (!cookies)
         return Err(cookies.error());
     for (const auto &[domain, cookie] : *cookies)
-        networkManager->addCookie("." + domain, cookie.name, cookie.value);
+        source->cookies.append({domain, cookie.name, cookie.value});
     auto images = readImageRetries(definition, definitionName);
     if (!images)
         return Err(images.error());
@@ -662,9 +672,12 @@ Task<MangaListUpdate> LuaSource::fetchMangaList(UpdateProgressToken *token, Mang
     // a table of the script that a retry gets again
     auto &state = token->resumeState<LuaUpdateState>();
     auto engine = this->engine;
+    // one of a source this one replaced (its ref is one of the other engine)
+    if (state.table && state.table->engine != engine)
+        state.table.reset();
 
     auto pushArgs = [this, &state, token, engine, &current](lua_State *L) {
-        lua_createtable(L, 0, 7);
+        lua_createtable(L, 0, 8);
 
         if (!state.table)
         {
@@ -676,8 +689,13 @@ Task<MangaListUpdate> LuaSource::fetchMangaList(UpdateProgressToken *token, Mang
 
         lua_pushinteger(L, current.size);
         lua_setfield(L, -2, "currentSize");
-        lua_pushinteger(L, token->sourcesProgress.value(token->currentSourceName));
+        lua_pushinteger(L, token->sourcesProgress.value(token->currentSourceId));
         lua_setfield(L, -2, "lastProgress");
+        if (token->pageLimit > 0)
+        {
+            lua_pushinteger(L, token->pageLimit);
+            lua_setfield(L, -2, "pageLimit");
+        }
 
         auto handle = static_cast<UpdateHandle *>(lua_newuserdatauv(L, sizeof(UpdateHandle), 0));
         new (handle) UpdateHandle{token, current, baseUrl, {}};
@@ -741,8 +759,8 @@ Task<MangaListUpdate> LuaSource::fetchMangaList(UpdateProgressToken *token, Mang
     timer.start();
     auto result = co_await engine->call<MangaListUpdate>("fetchMangaList", pushArgs, convert);
     // the list (the pages, all of its mangas) is garbage now, and so is the state of an update that didn't fail
-    // (the updater would drop it a bit later)
-    if (result && result->status != MangaListUpdate::Failed)
+    // (the updater would drop it a bit later) or was cancelled (a cancelled token isn't retried)
+    if (result ? result->status != MangaListUpdate::Failed : result.error().isCancelled())
         token->clearResumeState();
     engine->collectGarbage();
     qDebug() << name << "list update:" << timer.elapsed() << "ms, script memory" << engine->memoryInUse() / 1024

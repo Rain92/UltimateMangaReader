@@ -11,6 +11,21 @@ MangaInfo::MangaInfo() : QObject(), updated(false)
 
 MangaInfo::~MangaInfo() = default;
 
+// The urls of the site in the chapters: theirs and the ones of their pages.
+template <typename Map>
+static void mapUrls(MangaChapterCollection &chapters, Map map)
+{
+    for (auto &chapter : chapters)
+    {
+        chapter.chapterUrl = map(chapter.chapterUrl);
+        for (auto &page : chapter.pages)
+        {
+            page.link.url = map(page.link.url);
+            page.link.appendUrl = map(page.link.appendUrl);
+        }
+    }
+}
+
 QSharedPointer<MangaInfo> MangaInfo::deserialize(const QString &path)
 {
     QFile file(path);
@@ -21,7 +36,7 @@ QSharedPointer<MangaInfo> MangaInfo::deserialize(const QString &path)
 
     QDataStream in(&file);
     if (readCacheFileHeader(in, CacheFile::MangaInfo))
-        in >> mi->sourceName >> mi->title >> mi->url >> mi->author >> mi->artist >> mi->releaseYear >> mi->status >>
+        in >> mi->sourceId >> mi->title >> mi->url >> mi->author >> mi->artist >> mi->releaseYear >> mi->status >>
             mi->genres >> mi->summary >> mi->coverUrl >> mi->coverPath >> mi->chapters;
 
     if (in.status() != QDataStream::Ok || mi->url.isEmpty())
@@ -31,7 +46,12 @@ QSharedPointer<MangaInfo> MangaInfo::deserialize(const QString &path)
     }
 
     mi->coverPath = CONF.absoluteCachePath(mi->coverPath);
+    auto absolute = [&mi](const QString &url) { return SourceUrls::absolute(mi->sourceId, url); };
+    mi->url = absolute(mi->url);
+    mi->coverUrl = absolute(mi->coverUrl);
+    mapUrls(mi->chapters, absolute);
 
+    // resolved images expire, the files of earlier versions have them
     for (auto &chapter : mi->chapters)
         for (auto &page : chapter.pages)
             page.image = {};
@@ -42,7 +62,7 @@ QSharedPointer<MangaInfo> MangaInfo::deserialize(const QString &path)
 void MangaInfo::serialize()
 {
     // an info that never loaded would end up in the root of the cache
-    if (sourceName.isEmpty() || url.isEmpty())
+    if (sourceId.isEmpty() || url.isEmpty())
         return;
 
     PerfTimer perf("serialize info");
@@ -51,15 +71,19 @@ void MangaInfo::serialize()
     if (!file.open(QIODevice::WriteOnly))
         return;
 
+    auto relative = [this](const QString &url) { return SourceUrls::relative(sourceId, url); };
+    auto storedChapters = chapters;
+    mapUrls(storedChapters, relative);
+
     QDataStream out(&file);
     writeCacheFileHeader(out, CacheFile::MangaInfo);
-    out << sourceName << title << url << author << artist << releaseYear << status << genres << summary
-        << coverUrl << CONF.relativeCachePath(coverPath) << chapters;
+    out << sourceId << title << relative(url) << author << artist << releaseYear << status << genres << summary
+        << relative(coverUrl) << CONF.relativeCachePath(coverPath) << storedChapters;
     if (out.status() != QDataStream::Ok || !file.commit())
         qDebug() << "Couldn't save the info of" << title;
 }
 
-void MangaInfo::updateCompleted(const MangaChapterCollection::MergeResult &merge)
+void MangaInfo::updateCompleted(const MangaChapterCollection::MergeResult &merge, bool changed)
 {
     if (merge.newChapters)
         updated = true;
@@ -68,15 +92,16 @@ void MangaInfo::updateCompleted(const MangaChapterCollection::MergeResult &merge
     {
         // the favorites show the index of the chapter
         ReadingProgress progress;
-        if (progress.deserialize(sourceName, url) && progress.locate(chapters))
+        if (progress.deserialize(sourceId, url) && progress.locate(sourceId, chapters))
         {
             qDebug() << "Reading index changed for" << title << "to" << progress.index.chapter;
-            progress.serialize(sourceName, url);
+            progress.serialize(sourceId, url);
         }
         emit chaptersMoved();
     }
 
-    emit updatedSignal(merge.newChapters);
+    if (changed)
+        emit updatedSignal(merge.newChapters);
 }
 
 void MangaInfo::sendCoverLoaded()
@@ -84,14 +109,22 @@ void MangaInfo::sendCoverLoaded()
     emit coverLoaded();
 }
 
+void MangaInfo::rebaseUrls()
+{
+    auto rebased = [this](const QString &url) { return SourceUrls::rebased(sourceId, url); };
+    url = rebased(url);
+    coverUrl = rebased(coverUrl);
+    mapUrls(chapters, rebased);
+}
+
 QString MangaInfo::directory() const
 {
-    return CONF.mangainfodir(sourceName, url);
+    return CONF.mangainfodir(sourceId, url);
 }
 
 QString MangaInfo::pagePath(const QString &chapterUrl, int page) const
 {
-    return CONF.mangaimagesdir(sourceName, url) + CONF.pagefilename(chapterUrl, page);
+    return CONF.mangaimagesdir(sourceId, url) + CONF.pagefilename(sourceId, chapterUrl, page);
 }
 
 QString MangaInfo::pagePath(int chapter, int page) const

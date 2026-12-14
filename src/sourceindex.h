@@ -23,9 +23,10 @@ struct SourceIndex
 
     struct Entry
     {
-        // the base name of its files (<id>.yaml, <id>.lua, <id>.png; <id>.lua of a library), unique in the index
+        // the base name of its files (<id>.yaml, <id>.lua, <id>.png; <id>.lua of a library), unique in the index. It
+        // identifies a source in the user's data (MangaSourceBase::id).
         QString id;
-        // of a source: how the app shows it, it identifies the source in the cache and the favorites
+        // of a source: how the app shows it
         QString name;
         Version version;
         // the file names

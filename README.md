@@ -2,7 +2,7 @@
 A feature-rich online manga streamer and reader for Kobo E-Ink devices, based on Qt 6.
 
 ## Main features
-* It's **cross-platform**. While the primary targets are Kobo E-Ink devices, it will also run on Windows, Linux and Mac. Qt 6 (with OpenSSL), libjpeg-turbo, libpng, libwebp and a platform backend are the only dependencies.
+* It's **cross-platform**. While the primary targets are Kobo E-Ink devices, it will also run on Linux, Windows (untested) and Mac (untested). Qt 6 (with OpenSSL), libjpeg-turbo, libpng, libwebp and a platform backend are the only dependencies.
 
 * It comes with a refined, modern design and a GUI that is DPI independent and will look great on various platforms.
 
@@ -27,14 +27,14 @@ The manga sources are a submodule ([UMR-MangaSources](https://github.com/Rain92/
 The app loads its sources from `sources/` next to its binary, so copy or link them there to run a build.
 
 Requirements:
-* Qt 6.6 or newer (developed with Qt 6.12) with the modules widgets, network, svg and concurrent, and OpenSSL
+* Qt 6.12 or newer with the modules widgets, network, svg and concurrent, and OpenSSL
 * libjpeg-turbo 3.0+ (the TurboJPEG 3 API), libpng and libwebp
 
-On the desktop the libraries are found with pkg-config. The builds go into `build/` of the repository, into the folders Qt Creator uses:
+On the desktop the libraries are found with pkg-config. Use the qmake of your Qt 6 installation (`qmake6` on most distributions, plain `qmake` is often the one of Qt 5). The builds go into `build/` of the repository, into the folders Qt Creator uses:
 
 ```shell
 mkdir -p build/Desktop_Qt6_Release && cd build/Desktop_Qt6_Release
-qmake ../../UltimateMangaReader.pro
+qmake6 ../../UltimateMangaReader.pro
 make -j$(nproc)
 ```
 
@@ -53,7 +53,7 @@ The platform plugin's source is expected next to this repository (`../qt6-kobo-p
 
 ```shell
 mkdir -p build/Kobo_Qt6_Release && cd build/Kobo_Qt6_Release
-~/kobo/qt-bin/qt-6.12.0-kobo/bin/qmake ../../UltimateMangaReader.pro CONFIG+=kobo CONFIG+=release \
+${QT_BIN_ROOT}/qt-bin/qt-6.12.0-kobo/bin/qmake ../../UltimateMangaReader.pro CONFIG+=kobo CONFIG+=release \
     KOBO_PLATFORM_PLUGIN_PATH=/path/to/qt6-kobo-platform-plugin
 make -j$(nproc)
 ```

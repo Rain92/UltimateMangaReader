@@ -16,6 +16,7 @@ static QRect ir(const QRect& r, int size)
 VirtualKeyboard::VirtualKeyboard(QWidget* parent)
     : QWidget(parent),
       pLastKey(nullptr),
+      pPressedKey(nullptr),
       shiftKeyIndex(0),
       isShift(false),
       isCapsLock(false),
@@ -41,7 +42,6 @@ VirtualKeyboard::VirtualKeyboard(QWidget* parent)
     keys.push_back(VirtualKey(8, 0, 1, 1, Qt::Key_9, "9", "("));
     keys.push_back(VirtualKey(9, 0, 1, 1, Qt::Key_0, "0", ")"));
     keys.push_back(VirtualKey(10, 0, 1, 1, Qt::Key_Close, "\0", "\0", "close"));
-    int keyCloseIndex = keys.size() - 1;
 
     keys.push_back(VirtualKey(0, 1, 1, 1, Qt::Key_Q, "q", "Q"));
     keys.push_back(VirtualKey(1, 1, 1, 1, Qt::Key_W, "w", "W"));
@@ -91,8 +91,6 @@ VirtualKeyboard::VirtualKeyboard(QWidget* parent)
     keys.push_back(VirtualKey(8, 4, 1, 1, Qt::Key_Left, "", "", "left"));
     keys.push_back(VirtualKey(9, 4, 1, 1, Qt::Key_Down, "", "", "down"));
     keys.push_back(VirtualKey(10, 4, 1, 1, Qt::Key_Right, "", "", "right"));
-
-    pLastKey = &keys[keyCloseIndex];
 
     repeatDelayTimer.setInterval(500);
     repeatDelayTimer.setSingleShot(true);
@@ -301,6 +299,8 @@ void VirtualKeyboard::mousePressEvent(QMouseEvent* event)
 {
     const QPoint pos = event->position().toPoint();
     VirtualKey* pKey = findKeyByMousePos(pos.x(), pos.y());
+    // none for a tap between the keys, its release doesn't release the last key (e.g. Close)
+    pPressedKey = pKey;
     if (pKey)
     {
         activateKey(pKey, QEvent::KeyPress);
@@ -310,12 +310,10 @@ void VirtualKeyboard::mousePressEvent(QMouseEvent* event)
 
 void VirtualKeyboard::mouseReleaseEvent(QMouseEvent*)
 {
-    if (pLastKey)
-    {
-        activateKey(pLastKey, QEvent::KeyRelease);
-        repeatDelayTimer.stop();
-        repeatRateTimer.stop();
-    }
+    if (pPressedKey)
+        activateKey(std::exchange(pPressedKey, nullptr), QEvent::KeyRelease);
+    repeatDelayTimer.stop();
+    repeatRateTimer.stop();
 }
 
 QRect VirtualKeyboard::getRectForKey(const VirtualKeyboard::VirtualKey& key) const

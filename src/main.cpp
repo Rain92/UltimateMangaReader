@@ -9,6 +9,9 @@ int main(int argc, char *argv[])
 {
     registerBacktraceHandlers();
 
+    // the log (log.txt on the Kobo) with the time of each line; QT_MESSAGE_PATTERN overrides it (e.g. the perf runs)
+    qSetMessagePattern("%{time MM-dd hh:mm:ss.zzz} %{message}");
+
     QApplication app(argc, argv);
 
     PerfTimer startup("startup");

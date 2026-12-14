@@ -72,10 +72,12 @@ public:
 
     // A download into memory. The requests get the headers (besides a browser's User-Agent).
     QSharedPointer<DownloadBufferJob> download(DownloadRequest request);
-    // A download into a file that is running already is reused.
+    // A download into a file that is running already is reused. overwrite: see DownloadFileJob. The one with
+    // a url is used by the harness only.
     QSharedPointer<DownloadFileJob> downloadAsFile(const QString &url, const QString &localPath,
                                                    const HttpHeaders &headers = {});
-    QSharedPointer<DownloadFileJob> downloadAsFile(DownloadRequest request, const QString &localPath);
+    QSharedPointer<DownloadFileJob> downloadAsFile(DownloadRequest request, const QString &localPath,
+                                                   bool overwrite = false);
     // Downloads a page and saves it processed for the screen, with the headers of image. A download into the
     // same file that is running already is reused.
     QSharedPointer<DownloadFileJob> downloadAsScaledImage(const ImageLink &image, const QString &localPath,
@@ -85,8 +87,16 @@ public:
 
     void addCookie(const QString &domain, const QByteArray &name, const QByteArray &value);
 
-    // Blocks for up to 2 s when there is no connection.
-    bool checkInternetConnection();
+    // Blocks for up to 2 s per attempt when there is no connection.
+    bool checkInternetConnection(int attempts = 1);
+    // A connect or a check found no connection (or the WiFi was switched off), and no connect is running: the
+    // downloads fail at once with Error::offline(), without a request. While a connect runs they wait for it.
+    // Before the first connect or check it isn't offline (e.g. the harness).
+    bool isOffline() const;
+    // Whether error may be due to a missing connection: the download wasn't tried (offline), there is no
+    // connection, or error is one without an answer and the connection is being checked (after a download got no
+    // answer, e.g. the WiFi went out of range). Such errors aren't worth showing.
+    bool mayBeOffline(const Error &error) const;
 
     // True while downloads are running or downloaded images are being processed.
     bool isBusy() const;
@@ -95,11 +105,17 @@ public:
     // when the second attempt fails too). Emits wifiConnectFinished when done.
     void connectWifiAsync();
     bool isConnectingWifi() const;
-    // Waits for a connect that is still running, which would bring the WiFi up again.
-    bool disconnectWifi();
+    // On the WiFi thread too, after a connect that is still running (it doesn't try a second time). Emits
+    // wifiDisconnectFinished when done.
+    void disconnectWifiAsync();
+    // After a standby of asleepMs (the WiFi stays on, nothing was downloading): the connections that Qt would have
+    // closed meanwhile are closed too (see dropConnections()), e.g. the server's close may have been lost.
+    void standbyEnded(qint64 asleepMs);
 
     // A download into the file is running (or waiting for a retry).
     bool isDownloading(const QString &localPath) const;
+    // Whether a file is being downloaded into the directory (a path with a '/' at its end) or below it.
+    bool isDownloadingInto(const QString &directory) const;
 
 
     // written on the WiFi thread
@@ -109,9 +125,12 @@ signals:
     // emitted on the WiFi thread
     void connectionStatusChanged(bool connected);
     void wifiConnectFinished(bool connected);
+    // emitted on this thread
+    void wifiDisconnectFinished();
     void activity();
     void downloadedImage(const QString &path, QSharedPointer<QImage> img);
-    // a page couldn't be downloaded (after its retries), url: the one of its ImageLink
+    // a page couldn't be downloaded (after its retries; not when it couldn't be saved, was cancelled or wasn't
+    // tried, offline), url: the one of its ImageLink
     void imageDownloadFailed(const QString &url);
 
 private:
@@ -144,7 +163,39 @@ private:
     // there's no connection (no known network around, a failed check)
     std::atomic<bool> wifiEnabled;
 
+    // After a download got no answer while connected, the connection is checked on the WiFi thread (at most
+    // every 30 s, up to 3 attempts): connected and the WiFi icon follow when it's gone.
+    QElapsedTimer lastConnectionCheck;
+    std::atomic<bool> checkingConnection;
+    // the last connect or check found no connection, or the WiFi was switched off (see isOffline())
+    std::atomic<bool> checkedOffline;
+    // the attempts of downloads that wait for the connect that runs
+    struct WaitingAttempt
+    {
+        QPointer<DownloadJobBase> job;
+        std::function<void()> attempt;
+    };
+    QList<WaitingAttempt> waitingForConnect;
+    // Starts the job: at once, after the connect that runs, or not at all when offline (it fails). One that needs
+    // no request (a file that is there) starts at once. Returns whether it starts.
+    bool startJob(DownloadJobBase *job, bool needsRequest = true);
+    // An attempt of job that sends a request (its start, a retry, a restart): at once, after the connect that runs,
+    // or not at all when offline (the job fails). A retry that waits for the connect keeps its deadline.
+    void startAttempt(DownloadJobBase *job, std::function<void()> attempt);
+    void startWaitingJobs();
+    // Checks the connection when the job gets no answer, and gates its later attempts like its start.
+    void watchConnection(DownloadJobBase *job);
+    void checkConnectionAsync();
+    // no answer at all: no connection, or a timeout before one
+    static bool isNoAnswer(const Error &error);
+
     bool connectWifi();
+    // Closes the connections that Qt keeps open for the next requests, when they may be dead (the WiFi was off, a
+    // long standby): a request on a dead one fails or gets no answer until its timeout, and the next one goes to the
+    // same connection (HTTP/2). Qt would keep them for 2 minutes after the last request, but its clock stops while
+    // the device sleeps (after a suspend of days they were still used). The requests that run on them fail
+    // (Operation canceled) and are tried again.
+    void dropConnections();
     QString fixUrl(const QString &url) const;
     void releaseFileDownload(const QString &localPath);
 };

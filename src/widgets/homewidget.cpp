@@ -67,13 +67,14 @@ void HomeWidget::updateSourcesList()
     auto model = dynamic_cast<QStandardItemModel *>(ui->listViewSources->model());
     model->clear();
 
-    for (const auto &name : sources->enabledNames())
+    for (const auto &id : sources->enabledIds())
     {
-        auto source = sources->source(name);
+        auto source = sources->source(id);
+        auto name = sources->name(id);
         auto item = new QStandardItem(sourceLogo(name, source ? source->iconPath : QString(),
                                                  SIZES.mangasourceIconSize),
                                       name);
-        item->setData(name);
+        item->setData(id);
         item->setSizeHint(QSize(SIZES.mangasourceItemWidth, SIZES.mangasourceItemHeight));
         model->appendRow(item);
     }
@@ -115,9 +116,9 @@ void HomeWidget::on_listViewSources_clicked(const QModelIndex &index)
     emit mangaSourceClicked(index.data(Qt::UserRole + 1).toString());
 }
 
-void HomeWidget::currentSourceChanged(const QString &source)
+void HomeWidget::currentSourceChanged(const QString &sourceId)
 {
-    currentSource = source;
+    currentSource = sourceId;
     updateMangaSourceSelection();
     showMangaList();
 }
@@ -127,9 +128,9 @@ MangaList &HomeWidget::currentList()
     return mangaLists->list(currentSource);
 }
 
-void HomeWidget::mangaListChanged(const QString &source)
+void HomeWidget::mangaListChanged(const QString &sourceId)
 {
-    if (source == currentSource)
+    if (sourceId == currentSource)
         showMangaList();
 }
 
@@ -162,12 +163,17 @@ void HomeWidget::on_pushButtonFilter_clicked()
         return;
     }
 
-    for (int i = 0; i < currentList().titles.size(); i++)
-        if (currentList().titles[i].contains(ss, Qt::CaseInsensitive))
+    // const: the titles are shared with the view, a detach would copy all of them
+    const MangaList &list = currentList();
+    for (qsizetype i = 0; i < list.titles.size(); i++)
+    {
+        const QString &title = list.titles.at(i);
+        if (title.contains(ss, Qt::CaseInsensitive))
         {
-            filteredMangaTitles.append(currentList().titles[i]);
-            filteredMangaUrls.append(currentList().urls[i]);
+            filteredMangaTitles.append(title);
+            filteredMangaUrls.append(list.urls.at(i));
         }
+    }
 
     filteractive = true;
     refreshMangaListView();

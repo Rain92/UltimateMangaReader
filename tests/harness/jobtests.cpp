@@ -2,7 +2,10 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QTcpServer>
+#include <QTcpSocket>
 
+#include "device.h"
 #include "downloadqueue.h"
 #include "harness.h"
 #include "networkmanager.h"
@@ -72,6 +75,8 @@ int jobTests(NetworkManager &nm, const QString &base)
     auto check = [&](const char *what, bool ok)
     {
         out << (ok ? "PASS " : "FAIL ") << what << "\n";
+        // kept if run.sh's time limit kills the harness
+        out.flush();
         failures += !ok;
     };
     auto request = [&](const QString &path, int timeout = 3000)
@@ -177,16 +182,15 @@ int jobTests(NetworkManager &nm, const QString &base)
     }
     {
         // the signals come from the event loop, also for a job that fails right away
-        bool signalled = false, synchronous = true;
+        bool signalled = false;
         auto job = nm.downloadAsFile(base + "/file/a", "/proc/nonexistent/dir/a.jpg");
         QObject::connect(job.get(), &DownloadJobBase::downloadError, [&]() { signalled = true; });
-        synchronous = signalled;
         QElapsedTimer t;
         t.start();
         while (!signalled && t.elapsed() < 2000)
             QCoreApplication::processEvents();
         check("unwritable file fails from the event loop",
-              signalled && !synchronous && job->error.code == Error::Storage && job->error.message.startsWith("Can't create file"));
+              signalled && job->error.code == Error::Storage && job->error.message.startsWith("Can't create file"));
     }
     {
         QString dir = CONF.cacheDir + "jobtest/";
@@ -213,6 +217,35 @@ int jobTests(NetworkManager &nm, const QString &base)
         check("new job for an existing file completes (signalled)", d->isCompleted && again);
     }
     {
+        QString dir = CONF.cacheDir + "jobtest/";
+        auto file = nm.downloadAsFile(base + "/delay/1", dir + "cancelled.bin");
+        bool started = QFile::exists(dir + "cancelled.bin.part");
+        file->cancel();
+        check("a cancelled file download removes its part",
+              started && !QFile::exists(dir + "cancelled.bin.part"));
+
+        // the page is there quickly, its appendix isn't
+        ImageLink link = ImageLink::fromUrl(base + "/image/10x10");
+        link.appendUrl = base + "/delay/1";
+        auto page = nm.downloadAsScaledImage(link, dir + "appendix.jpg");
+        DownloadJobBase::waitMs(300);
+        page->cancel();
+        QCoreApplication::processEvents();
+        int afterCancel = DownloadJobBase::activeReplies();
+        DownloadJobBase::waitMs(1200);
+        check("a cancelled page stops loading its appendix, it isn't saved",
+              page->error.isCancelled() && afterCancel == 0 && !QFile::exists(dir + "appendix.jpg"));
+
+        bool linkFailed = false;
+        auto c = QObject::connect(&nm, &NetworkManager::imageDownloadFailed, [&]() { linkFailed = true; });
+        auto unsaved = nm.downloadAsScaledImage(ImageLink::fromUrl(base + "/image/10x10"),
+                                                "/proc/nonexistent/dir/page.jpg");
+        unsaved->await(3000);
+        QObject::disconnect(c);
+        check("a page that can't be saved fails with Storage, not as a failed image link",
+              unsaved->hasFailed() && unsaved->error.code == Error::Storage && !linkFailed);
+    }
+    {
         DownloadQueue queue(&nm, QStringList(), 2, nullptr, false);
         queue.start();
         QElapsedTimer t;
@@ -237,6 +270,169 @@ int jobTests(NetworkManager &nm, const QString &base)
         check("finished queue doesn't hang", !queue2.awaitCompletion());
     }
     {
+        QString dir = CONF.cacheDir + "jobtest/";
+        // the same file twice: both get the same job
+        FileDownloadDescriptor same(ImageLink::fromUrl(base + "/image/10x11"), dir + "shared.jpg");
+        DownloadQueue queue(&nm, {same, same}, 2, false);
+        queue.start();
+        bool done = awaitSignal(&queue, 3000, &DownloadQueue::allCompleted);
+        check("two downloads with the same job both finish",
+              done && queue.completed == 2 && queue.errors == 0 && QFile::exists(dir + "shared.jpg"));
+
+        FileDownloadDescriptor slow(ImageLink::fromUrl(base + "/delay/2"), dir + "slow.jpg");
+        FileDownloadDescriptor fast(ImageLink::fromUrl(base + "/image/10x12"), dir + "fast.jpg");
+        DownloadQueue one(&nm, {slow, fast}, 1, false);
+        one.start();
+        one.releaseRunning();
+        QElapsedTimer t;
+        t.start();
+        bool next = awaitSignal(&one, 4000, &DownloadQueue::allCompleted);
+        check("released downloads go on without the queue, the next ones start",
+              next && t.elapsed() < 1500 && one.completed == 1 && one.totalJobs == 1 &&
+                  nm.isDownloading(slow.path));
+        // the released one is the only reply, a new download would send another
+        int replies = DownloadJobBase::activeReplies();
+        auto released = nm.downloadAsScaledImage(slow.image, slow.path);
+        bool reused = replies == 1 && DownloadJobBase::activeReplies() == 1;
+        released->await(4000);
+        check("a released download is reused", reused && released->isFinished());
+    }
+    {
+        nm.connected = true;
+        DownloadRequest r;
+        r.url = "http://127.0.0.1:1/";
+        r.maxRetries = 0;
+        auto job = nm.download(r);
+        bool offline = false;
+        QObject::connect(job.get(), &DownloadJobBase::downloadError,
+                         [&]() { offline = nm.mayBeOffline(job->error); });
+        job->await(3000);
+        // the desktop is always connected
+        QElapsedTimer t;
+        t.start();
+        while (nm.mayBeOffline(job->error) && t.elapsed() < 3000)
+            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 50);
+        check("no answer: the connection is checked, the error may be from being offline until then",
+              job->error.code == Error::Network && offline && nm.connected && !nm.mayBeOffline(job->error));
+        nm.connected = false;
+    }
+    {
+        // a connect that fails (the desktop's check fails with UMR_OFFLINE)
+        qputenv("UMR_OFFLINE", "1");
+        nm.connectWifiAsync();
+        auto waiting = nm.download(request("/final"));
+        bool waited = !waiting->isFinished();
+        waiting->await(3000);
+        check("a download while the connect runs waits for it, it fails without a request when it fails",
+              waited && waiting->hasFailed() && waiting->error.code == Error::Offline && nm.isOffline());
+
+        int forgotten = 0;
+        // (the connection ends with the block)
+        QObject scope;
+        QObject::connect(&nm, &NetworkManager::imageDownloadFailed, &scope, [&forgotten]() { forgotten++; });
+        auto job = nm.download(request("/final"));
+        QString path = CONF.cacheDir + "jobtest/offline.jpg";
+        auto image = nm.downloadAsScaledImage(ImageLink::fromUrl(base + "/image/10x12"), path);
+        bool failedAtOnce = job->hasFailed() && image->hasFailed();
+        image->await(1000);
+        check("offline the downloads fail at once without a request, the image link stays",
+              failedAtOnce && job->error.code == Error::Offline && image->error.code == Error::Offline &&
+                  nm.mayBeOffline(job->error) && !QFile::exists(path) && forgotten == 0);
+
+        // (e.g. a script's request:restart())
+        job->restart();
+        bool restartFailedAtOnce = job->hasFailed();
+        job->await(1000);
+        check("offline a restart fails at once without a request too",
+              restartFailedAtOnce && job->error.code == Error::Offline);
+
+        // a file that is there needs no request
+        QString there = CONF.cacheDir + "jobtest/there.jpg";
+        QDir().mkpath(QFileInfo(there).path());
+        QFile file(there);
+        (void)file.open(QIODevice::WriteOnly);
+        file.close();
+        auto existing = nm.downloadAsScaledImage(ImageLink::fromUrl(base + "/image/10x12"), there);
+        check("offline the download of a file that is there completes", existing->await(1000));
+
+        qunsetenv("UMR_OFFLINE");
+        nm.connectWifiAsync();
+        auto resumed = nm.download(request("/final"));
+        int replies = DownloadJobBase::activeReplies();
+        job->restart();
+        bool restartWaited = !job->isFinished() && DownloadJobBase::activeReplies() == replies;
+        check("connected again, a download that waited for the connect completes",
+              resumed->await(3000) && resumed->text() == "final" && !nm.isOffline());
+        check("a restart during the connect waits for it too",
+              restartWaited && job->await(3000) && job->text() == "final");
+        nm.connected = false;
+    }
+    {
+        // A server that keeps its connections open (HTTP/1.1, like the sites with HTTP/2), Qt sends the next
+        // requests on them. The ones from before the WiFi was off go dead: they stay open without an answer, like
+        // after a suspend on the Kobo.
+        const QByteArray answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        int connections = 0;
+        QList<QTcpSocket *> dead;
+        QTcpServer server;
+        server.listen(QHostAddress::LocalHost);
+        QObject::connect(&server, &QTcpServer::newConnection,
+                         [&]()
+                         {
+                             while (auto socket = server.nextPendingConnection())
+                             {
+                                 connections++;
+                                 QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                                                  [&dead, &answer, socket]()
+                                                  {
+                                                      socket->readAll();
+                                                      if (!dead.contains(socket))
+                                                          socket->write(answer);
+                                                  });
+                             }
+                         });
+        auto fetch = [&]()
+        {
+            DownloadRequest r;
+            r.url = QString("http://127.0.0.1:%1/").arg(server.serverPort());
+            r.timeout = 3000;
+            auto job = nm.download(r);
+            return job->await() && job->text() == "ok";
+        };
+        auto killConnections = [&]() { dead = server.findChildren<QTcpSocket *>(); };
+
+        bool reused = fetch() && fetch() && connections == 1;
+        // a suspend
+        killConnections();
+        nm.disconnectWifiAsync();
+        awaitSignal(&nm, 3000, &NetworkManager::wifiDisconnectFinished);
+        nm.connectWifiAsync();
+        awaitSignal(&nm, 3000, &NetworkManager::wifiConnectFinished);
+        check("the connections from before the WiFi was off aren't used again",
+              reused && fetch() && connections == 2);
+
+        // the WiFi was lost meanwhile, the connect switches it on again (the desktop's check fails while it is
+        // off with UMR_WIFI_DELAY)
+        killConnections();
+        qputenv("UMR_WIFI_DELAY", "0");
+        Device::get().disableWifi();
+        auto running = nm.download(request("/delay/1"));
+        nm.connectWifiAsync();
+        awaitSignal(&nm, 3000, &NetworkManager::wifiConnectFinished);
+        qunsetenv("UMR_WIFI_DELAY");
+        check("nor the ones from before a connect switched the WiFi on, a download on one is tried again",
+              fetch() && connections == 3 && running->await(3000) && running->text() == "late");
+
+        // a standby (the WiFi stays on): longer than Qt keeps them, they could have died meanwhile
+        nm.standbyEnded(30 * 1000);
+        bool kept = fetch() && connections == 3;
+        killConnections();
+        nm.standbyEnded(3 * 60 * 1000);
+        check("a short standby keeps the connections, after a long one they aren't used again",
+              kept && fetch() && connections == 4);
+        nm.connected = false;
+    }
+    {
         int during = -1;
         QTimer::singleShot(50, [&during]() { during = DownloadJobBase::activeReplies(); });
         DownloadJobBase::waitMs(200);
@@ -244,7 +440,9 @@ int jobTests(NetworkManager &nm, const QString &base)
 
         auto job = nm.download(request("/delay/1"));
         int whileWaiting = -1;
-        QTimer::singleShot(300, [&whileWaiting]() { whileWaiting = DownloadJobBase::activeReplies(); });
+        // the timer ends with the block, also when the download ends early
+        QObject scope;
+        QTimer::singleShot(300, &scope, [&whileWaiting]() { whileWaiting = DownloadJobBase::activeReplies(); });
         job->await();
         check("await holds activity besides its reply", whileWaiting == 2 && DownloadJobBase::activeReplies() == 0);
     }
@@ -295,7 +493,8 @@ int jobTests(NetworkManager &nm, const QString &base)
                                          !awaitQueue(&nm, {base + "/final", base + "/status/404"}).wait());
 
         int during = -1;
-        QTimer::singleShot(100, [&during]() { during = DownloadJobBase::activeReplies(); });
+        QObject scope;
+        QTimer::singleShot(100, &scope, [&during]() { during = DownloadJobBase::activeReplies(); });
         (void)fetchText(&nm, base + "/delay/0.3").wait();
         check("waiting for a task holds activity", during >= 2);
 

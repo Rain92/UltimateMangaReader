@@ -6,19 +6,17 @@
 #include <QDebug>
 #include <QFile>
 #include <QScopeGuard>
+#include <algorithm>
 #include <cstring>
 
 #include "imagerotate.h"
 #include "perftimer.h"
+#include "simdkernels.h"
 #include "thirdparty/simdimageresize.h"
 
 #include <webp/decode.h>
 
 #include <QSaveFile>
-
-#ifdef __ARM_NEON__
-#include <arm_neon.h>
-#endif
 
 #define JPEG_MAGIC_NUMBER_0 (char)0xFF
 #define JPEG_MAGIC_NUMBER_1 (char)0xD8
@@ -26,13 +24,14 @@
 #define PNG_MAGIC_NUMBER_0 (char)0x89
 #define PNG_MAGIC_NUMBER_1 (char)0x50
 
-bool decodedSizeAllowed(qint64 width, qint64 height)
+bool decodedSizeAllowed(qint64 width, qint64 height, double bytesPerPixel)
 {
     // a few times the size of the largest real pages (long strips), small enough for the 512 MB devices
     const qint64 maxPixels = 48 * 1000 * 1000;
-    bool allowed = width > 0 && height > 0 && width * height <= maxPixels;
+    bool allowed = width > 0 && height > 0 && width * height <= maxPixels &&
+                   width * height * bytesPerPixel <= maxDecodeMemoryMB * 1024.0 * 1024.0;
     if (!allowed)
-        qDebug() << "Image too large to decode:" << width << "x" << height;
+        qDebug() << "Image too large to decode:" << width << "x" << height << "at" << bytesPerPixel << "bytes per pixel";
     return allowed;
 }
 
@@ -122,13 +121,48 @@ struct TjHandle
     tjhandle handle;
 };
 
-// Reads the header and returns the image size, or an invalid size on error.
+// Reads the header and returns the image size, or an invalid size on error (a warning has the size).
 QSize jpegHeaderSize(tjhandle handle, const QByteArray &data)
 {
-    if (tj3DecompressHeader(handle, (const uchar *)data.constData(), data.size()) < 0)
+    if (tj3DecompressHeader(handle, (const uchar *)data.constData(), data.size()) < 0 &&
+        tj3GetErrorCode(handle) != TJERR_WARNING)
         return QSize();
 
     return QSize(tj3Get(handle, TJPARAM_JPEGWIDTH), tj3Get(handle, TJPARAM_JPEGHEIGHT));
+}
+
+// Whether the JPEG whose header was read may be decoded at outSize. A progressive one also keeps the coefficients of
+// the whole image until its last scan: 2 bytes per sample of every component, at the full size (also when it's
+// decoded smaller).
+bool jpegDecodeAllowed(tjhandle handle, QSize jpegSize, QSize outSize)
+{
+    if (!decodedSizeAllowed(outSize.width(), outSize.height()))
+        return false;
+    if (tj3Get(handle, TJPARAM_PROGRESSIVE) != 1)
+        return true;
+
+    double samplesPerPixel;
+    switch (tj3Get(handle, TJPARAM_SUBSAMP))
+    {
+        case TJSAMP_GRAY:
+            samplesPerPixel = 1;
+            break;
+        case TJSAMP_420:
+        case TJSAMP_411:
+        case TJSAMP_441:
+            samplesPerPixel = 1.5;
+            break;
+        case TJSAMP_422:
+        case TJSAMP_440:
+            samplesPerPixel = 2;
+            break;
+        default:  // 4:4:4, or sampling factors TurboJPEG has no name for
+        {
+            int colorspace = tj3Get(handle, TJPARAM_COLORSPACE);
+            samplesPerPixel = colorspace == TJCS_CMYK || colorspace == TJCS_YCCK ? 4 : 3;
+        }
+    }
+    return decodedSizeAllowed(jpegSize.width(), jpegSize.height(), 2 * samplesPerPixel);
 }
 
 // The largest reduction (N/8) the decoder offers that still yields at least minSize.
@@ -165,15 +199,39 @@ tjscalingfactor chooseScalingFactor(QSize jpegSize, QSize minSize)
     return best;
 }
 
-bool decodeJpeg(tjhandle handle, const QByteArray &data, uchar *dst, int pitch)
+// Decodes into dst (height rows of pitch bytes). Data that libjpeg only warns about (e.g. a truncated file) still
+// gives the whole image, the part that is missing comes out grey (blocks without their data).
+bool decodeJpeg(tjhandle handle, const QByteArray &data, uchar *dst, int pitch, int height)
 {
     tj3Set(handle, TJPARAM_FASTDCT, 1);
     tj3Set(handle, TJPARAM_FASTUPSAMPLE, 1);
-    return tj3Decompress8(handle, (const uchar *)data.constData(), data.size(), dst, pitch, TJPF_GRAY) == 0;
+    // TurboJPEG's own limit for the buffers of progressive JPEGs, above that of jpegDecodeAllowed: for what its
+    // estimate doesn't see
+    tj3Set(handle, TJPARAM_MAXMEMORY, 2 * maxDecodeMemoryMB);
+    memset(dst, 0xff, size_t(pitch) * height);
+    if (tj3Decompress8(handle, (const uchar *)data.constData(), data.size(), dst, pitch, TJPF_GRAY) == 0)
+        return true;
+    if (tj3GetErrorCode(handle) != TJERR_WARNING)
+        return false;
+
+    // A fatal error after a warning is reported as a warning too. The rows it skipped stay white: a progressive
+    // file decodes nothing then, a baseline one the rows before the error.
+    qDebug() << "JPEG warning:" << tj3GetErrorStr(handle);
+    return std::any_of(dst, dst + size_t(pitch) * height, [](uchar c) { return c != 0xff; });
 }
 
 // White, for transparent parts (libpng would blend them with whatever is in the buffer otherwise).
 const png_color pngBackground = {255, 255, 255};
+
+// Puts the luma of a transparent image on white paper, like pngBackground: 255 - (255 - y) * a / 255.
+void blendOntoWhite(uchar *luma, const uchar *alpha, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        int ink = (255 - luma[i]) * alpha[i] + 128;
+        luma[i] = uchar(255 - ((ink + (ink >> 8)) >> 8));
+    }
+}
 
 bool beginPngRead(png_image &image, const QByteArray &data)
 {
@@ -183,6 +241,9 @@ bool beginPngRead(png_image &image, const QByteArray &data)
     if (!png_image_begin_read_from_memory(&image, data.constData(), data.size()))
         return false;
 
+    // 16-bit samples without gamma information are sRGB, like Qt and the browsers take them (libpng would take them
+    // for linear and brighten them). Set after the begin, which resets the flags.
+    image.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;
     image.format = PNG_FORMAT_GRAY;
     return true;
 }
@@ -198,8 +259,11 @@ bool readJpegSize(const QByteArray &data, QSize &size)
     return size.isValid();
 }
 
-QImage decodeToQImage(const QByteArray &data)
+QImage decodeToQImage(const QByteArray &data, bool *tooLarge)
 {
+    if (tooLarge)
+        *tooLarge = false;
+
     if (isJpeg(data))
     {
         TjHandle handle(TJINIT_DECOMPRESS);
@@ -207,11 +271,17 @@ QImage decodeToQImage(const QByteArray &data)
             return QImage();
 
         QSize size = jpegHeaderSize(handle, data);
-        if (!size.isValid() || !decodedSizeAllowed(size.width(), size.height()))
+        if (!size.isValid())
             return QImage();
+        if (!jpegDecodeAllowed(handle, size, size))
+        {
+            if (tooLarge)
+                *tooLarge = true;
+            return QImage();
+        }
 
         QImage image(size, QImage::Format_Grayscale8);
-        if (image.isNull() || !decodeJpeg(handle, data, image.bits(), image.bytesPerLine()))
+        if (image.isNull() || !decodeJpeg(handle, data, image.bits(), image.bytesPerLine(), image.height()))
             return QImage();
 
         return image;
@@ -225,6 +295,8 @@ QImage decodeToQImage(const QByteArray &data)
         if (!decodedSizeAllowed(pngImage.width, pngImage.height))
         {
             png_image_free(&pngImage);
+            if (tooLarge)
+                *tooLarge = true;
             return QImage();
         }
 
@@ -259,12 +331,13 @@ bool saveQImageAsJpeg(const QImage &image, const QString &path, int quality)
 
     uchar *jpegBuf = nullptr; /* Dynamically allocate the JPEG buffer */
     size_t jpegSize = 0;
+    // also when it fails, it can have allocated the buffer
+    auto bufferGuard = qScopeGuard([&] { tj3Free(jpegBuf); });
 
     if (tj3Compress8(handle, image.constBits(), image.width(), image.bytesPerLine(), image.height(),
                      TJPF_GRAY, &jpegBuf, &jpegSize) < 0)
         return false;
 
-    auto bufferGuard = qScopeGuard([&] { tj3Free(jpegBuf); });
     timer.lap("encode");
 
     // the reader takes an existing file for a finished page, it mustn't see one that is still written
@@ -283,15 +356,10 @@ bool saveQImageAsJpeg(const QImage &image, const QString &path, int quality)
     return committed;
 }
 
-GreyscaleImage::GreyscaleImage() : buffer(), width(0), height(0) {}
-
-GreyscaleImage::GreyscaleImage(QSize size) : buffer(), width(size.width()), height(size.height())
-{
-    buffer.resize(width * height);
-}
+GreyscaleImage::GreyscaleImage() : buffer(), width(0), height(0), tooLarge(false) {}
 
 GreyscaleImage::GreyscaleImage(QSize size, QByteArray &&imageBuffer)
-    : buffer(std::move(imageBuffer)), width(size.width()), height(size.height())
+    : buffer(std::move(imageBuffer)), width(size.width()), height(size.height()), tooLarge(false)
 {
     Q_ASSERT(buffer.size() == width * height);
 }
@@ -347,11 +415,12 @@ bool GreyscaleImage::loadFromJpeg(const QByteArray &data, QSize minSize)
 
     width = TJSCALED(jpegSize.width(), factor);
     height = TJSCALED(jpegSize.height(), factor);
-    if (!decodedSizeAllowed(width, height))
+    tooLarge = !jpegDecodeAllowed(handle, jpegSize, QSize(width, height));
+    if (tooLarge)
         return false;
 
     buffer.resize(width * height);
-    return decodeJpeg(handle, data, (uchar *)buffer.data(), width);
+    return decodeJpeg(handle, data, (uchar *)buffer.data(), width, height);
 }
 
 bool GreyscaleImage::loadFromPng(const QByteArray &data)
@@ -360,7 +429,8 @@ bool GreyscaleImage::loadFromPng(const QByteArray &data)
     if (!beginPngRead(image, data))
         return false;
 
-    if (!decodedSizeAllowed(image.width, image.height))
+    tooLarge = !decodedSizeAllowed(image.width, image.height);
+    if (tooLarge)
     {
         png_image_free(&image);
         return false;
@@ -380,6 +450,19 @@ bool GreyscaleImage::loadFromPng(const QByteArray &data)
 static void resizeBilinear(const uchar *src, int srcWidth, int srcHeight, uchar *dst, int dstWidth,
                            int dstHeight, int dstStride)
 {
+    // Simd interpolates a pixel with its right neighbour, a single column has none (it reads before the row): the
+    // column is doubled, which gives the same result
+    QByteArray doubled;
+    if (srcWidth == 1)
+    {
+        doubled.resize(qsizetype(srcHeight) * 2);
+        uchar *d = (uchar *)doubled.data();
+        for (int y = 0; y < srcHeight; y++)
+            d[2 * y] = d[2 * y + 1] = src[y];
+        src = d;
+        srcWidth = 2;
+    }
+
 #ifdef __ARM_NEON__
     // the NEON version works on 16 pixels at a time (and asserts that the target has them)
     if (dstWidth >= 16)
@@ -389,15 +472,6 @@ static void resizeBilinear(const uchar *src, int srcWidth, int srcHeight, uchar 
     }
 #endif
     Simd::Base::ResizeBilinear(src, srcWidth, srcHeight, srcWidth, dst, dstWidth, dstHeight, dstStride, 1);
-}
-
-GreyscaleImage GreyscaleImage::resize(QSize newSize) const
-{
-    QByteArray newBuffer;
-    newBuffer.resize(newSize.width() * newSize.height());
-    resizeBilinear((const uchar *)buffer.constData(), width, height, (uchar *)newBuffer.data(),
-                   newSize.width(), newSize.height(), newSize.width());
-    return GreyscaleImage(newSize, std::move(newBuffer));
 }
 
 QImage GreyscaleImage::resizeToQImage(QSize newSize) const
@@ -415,14 +489,15 @@ GreyscaleImage GreyscaleImage::rotate(int rotation) const
     if (rotation % 90 != 0)
         return GreyscaleImage();
 
-    if (rotation == 0)
-        return GreyscaleImage(*this);
-
     int rot = ((rotation % 360) + 360) % 360;
+    if (rot == 0)
+        return *this;
+
     int nw = rot == 180 ? width : height;
     int nh = rot == 180 ? height : width;
 
-    auto newBuffer = rotateBuffer(buffer, width, height, rot);
+    QByteArray newBuffer(width * height, Qt::Uninitialized);
+    rotateBuffer((const uint8_t *)buffer.constData(), width, height, rot, (uint8_t *)newBuffer.data());
 
     return GreyscaleImage({nw, nh}, std::move(newBuffer));
 }
@@ -443,53 +518,6 @@ GreyscaleImage GreyscaleImage::crop(QRect rect) const
     return GreyscaleImage(rect.size(), std::move(newBuffer));
 }
 
-bool GreyscaleImage::saveAsJpeg(const QString &path) const
-{
-    return saveQImageAsJpeg(toQImage(), path);
-}
-
-QImage GreyscaleImage::toQImage() const
-{
-    QImage image(width, height, QImage::Format_Grayscale8);
-    if (image.isNull())
-        return image;
-
-    if (image.bytesPerLine() == width)
-        std::memcpy(image.bits(), buffer.constData(), width * height);
-    else
-        for (int y = 0; y < height; y++)
-            std::memcpy(image.scanLine(y), buffer.constData() + y * width, width);
-
-    return image;
-}
-
-namespace
-{
-// VP8 luma is BT.601 limited range (16..235). Stretch it to 0..255 like the decoder's own YUV->RGB
-// conversion does: y' = (y - 16) * 255 / 219, computed as ((y - 16) * 149 + 64) >> 7 (149/128 = 1.164).
-void expandLumaRange(uchar *data, int count)
-{
-    int i = 0;
-#ifdef __ARM_NEON__
-    const uint8x16_t offset = vdupq_n_u8(16);
-    const uint8x8_t scale = vdup_n_u8(149);
-    const uint16x8_t rounding = vdupq_n_u16(64);
-    for (; i + 16 <= count; i += 16)
-    {
-        const uint8x16_t y = vqsubq_u8(vld1q_u8(data + i), offset);
-        const uint16x8_t lo = vaddq_u16(vmull_u8(vget_low_u8(y), scale), rounding);
-        const uint16x8_t hi = vaddq_u16(vmull_u8(vget_high_u8(y), scale), rounding);
-        vst1q_u8(data + i, vcombine_u8(vqshrn_n_u16(lo, 7), vqshrn_n_u16(hi, 7)));
-    }
-#endif
-    for (; i < count; i++)
-    {
-        const int v = (qMax(data[i] - 16, 0) * 149 + 64) >> 7;
-        data[i] = (uchar)qMin(v, 255);
-    }
-}
-}  // namespace
-
 bool GreyscaleImage::loadFromWebp(const QByteArray &data)
 {
     WebPDecoderConfig config;
@@ -500,13 +528,19 @@ bool GreyscaleImage::loadFromWebp(const QByteArray &data)
     if (WebPGetFeatures(bytes, data.size(), &config.input) != VP8_STATUS_OK)
         return false;
 
-    // transparent or animated pages are rare, leave them to the generic decoder
-    if (config.input.has_alpha || config.input.has_animation)
+    // animated pages are rare, leave them to the generic decoder
+    if (config.input.has_animation)
         return false;
 
     const int outWidth = config.input.width;
     const int outHeight = config.input.height;
-    if (!decodedSizeAllowed(outWidth, outHeight))
+    // Y, U and V take 1.5 bytes per pixel, the alpha plane 1 more. A lossy one decodes its alpha into a buffer of its
+    // own first (1), and an alpha that is compressed losslessly (the usual) needs the 32 bit pixels of the lossless
+    // decoder as well (4). Lossless decodes into 32 bit ARGB first.
+    const bool alpha = config.input.has_alpha;
+    const bool lossless = config.input.format == 2;
+    tooLarge = !decodedSizeAllowed(outWidth, outHeight, 1.5 + (alpha ? (lossless ? 1 : 6) : 0) + (lossless ? 4 : 0));
+    if (tooLarge)
         return false;
 
     // Only the luma plane is wanted (the same BT.601 Y the JPEG path yields), but the chroma planes
@@ -514,10 +548,11 @@ bool GreyscaleImage::loadFromWebp(const QByteArray &data)
     const int uvWidth = (outWidth + 1) / 2;
     const int uvHeight = (outHeight + 1) / 2;
     QByteArray chroma(2 * uvWidth * uvHeight, Qt::Uninitialized);
+    QByteArray alphaPlane(alpha ? outWidth * outHeight : 0, Qt::Uninitialized);
 
     buffer.resize(outWidth * outHeight);
 
-    config.output.colorspace = MODE_YUV;
+    config.output.colorspace = alpha ? MODE_YUVA : MODE_YUV;
     config.output.is_external_memory = 1;
     config.output.width = outWidth;
     config.output.height = outHeight;
@@ -531,6 +566,12 @@ bool GreyscaleImage::loadFromWebp(const QByteArray &data)
     yuv.v = yuv.u + yuv.u_size;
     yuv.v_stride = uvWidth;
     yuv.v_size = uvWidth * uvHeight;
+    if (alpha)
+    {
+        yuv.a = (uint8_t *)alphaPlane.data();
+        yuv.a_stride = outWidth;
+        yuv.a_size = alphaPlane.size();
+    }
 
     const VP8StatusCode status = WebPDecode(bytes, data.size(), &config);
     WebPFreeDecBuffer(&config.output);  // no-op for external memory
@@ -540,5 +581,7 @@ bool GreyscaleImage::loadFromWebp(const QByteArray &data)
     width = outWidth;
     height = outHeight;
     expandLumaRange((uchar *)buffer.data(), width * height);
+    if (alpha)
+        blendOntoWhite((uchar *)buffer.data(), (const uchar *)alphaPlane.constData(), width * height);
     return true;
 }

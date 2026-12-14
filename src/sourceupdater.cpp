@@ -48,8 +48,8 @@ QString SourceUpdater::Changes::summary() const
         parts.append(name + " updated");
     for (const auto &name : added)
         parts.append(name + " new");
-    for (const auto &name : removed)
-        parts.append(name + " removed");
+    for (const auto &entry : removed)
+        parts.append(entry.name + " removed");
     if (parts.isEmpty())
         parts.append("The shared scripts updated");
     return parts.join(", ");
@@ -86,35 +86,39 @@ QString SourceUpdater::installBundled()
         return installedDir;
 
     // the entries of the bundled index that are newer, and the ones that are new in it (not the ones the
-    // repository removed)
+    // repository removed), in its order (the libraries run in it), then the installed ones it doesn't have
     auto previous = SourceIndex::parse(previousYaml, bundledIndexFile).value_or(SourceIndex());
-    SourceIndex merged = installed.value_or(SourceIndex());
+    auto installedIndex = installed.value_or(SourceIndex());
     QHash<QString, QString> fromBundled;
-    auto merge = [&](QList<Entry> &into, const QList<Entry> &from, const QList<Entry> &previousEntries)
+    auto merge = [&](const QList<Entry> &installedEntries, const QList<Entry> &bundledEntries,
+                     const QList<Entry> &previousEntries)
     {
-        for (const auto &entry : from)
+        QList<Entry> into;
+        for (const auto &entry : bundledEntries)
         {
-            if (!entry.isCompatible())
-                continue;
-            auto it = std::find_if(into.begin(), into.end(), [&entry](const Entry &e) { return e.id == entry.id; });
-            if (it != into.end())
-            {
-                // also instead of a newer one for another version of the app
-                if (!it->isCompatible() || entry.version > it->version)
-                {
-                    *it = entry;
-                    fromBundled.insert(entry.id, bundledDir);
-                }
-            }
-            else if (!installed || !find(previousEntries, entry.id))
+            auto current = find(installedEntries, entry.id);
+            // also instead of a newer one for another version of the app
+            bool take = entry.isCompatible() &&
+                        (current ? !current->isCompatible() || entry.version > current->version
+                                 : !installed || !find(previousEntries, entry.id));
+            if (take)
             {
                 into.append(entry);
                 fromBundled.insert(entry.id, bundledDir);
             }
+            else if (current)
+            {
+                into.append(*current);
+            }
         }
+        for (const auto &entry : installedEntries)
+            if (!find(bundledEntries, entry.id))
+                into.append(entry);
+        return into;
     };
-    merge(merged.libraries, bundled->libraries, previous.libraries);
-    merge(merged.sources, bundled->sources, previous.sources);
+    SourceIndex merged;
+    merged.libraries = merge(installedIndex.libraries, bundled->libraries, previous.libraries);
+    merged.sources = merge(installedIndex.sources, bundled->sources, previous.sources);
 
     if (installed && fromBundled.isEmpty())
     {
@@ -132,8 +136,9 @@ QString SourceUpdater::installBundled()
     return installedDir;
 }
 
-Result<> SourceUpdater::writeInstalled(const SourceIndex &index, const QHash<QString, QString> &entryDirs,
-                                       const QMap<QString, QByteArray> &extraFiles)
+Result<QList<QSharedPointer<MangaSourceBase>>> SourceUpdater::writeInstalled(const SourceIndex &index,
+                                                                             const QHash<QString, QString> &entryDirs,
+                                                                             const QMap<QString, QByteArray> &extraFiles)
 {
     auto staging = installedDir + ".new";
     removeDir(staging);
@@ -165,7 +170,7 @@ Result<> SourceUpdater::writeInstalled(const SourceIndex &index, const QHash<QSt
 
     // all of its sources have to load
     QStringList errors;
-    SourceRegistry::loadDirectory(networkManager, staging, &errors);
+    auto sources = SourceRegistry::loadDirectory(networkManager, staging, &errors);
     if (!errors.isEmpty())
     {
         removeDir(staging);
@@ -186,10 +191,15 @@ Result<> SourceUpdater::writeInstalled(const SourceIndex &index, const QHash<QSt
         return Err(Error::Storage, QString("Couldn't replace %1.").arg(installedDir));
     }
     removeDir(old);
-    return {};
+
+    // they read their scripts when they loaded, only their icons are read later
+    for (const auto &source : std::as_const(sources))
+        if (!source->iconPath.isEmpty())
+            source->iconPath = installedDir + "/" + QFileInfo(source->iconPath).fileName();
+    return sources;
 }
 
-Task<Result<SourceUpdater::Changes>> SourceUpdater::check(const QString &repositoryUrl)
+Task<Result<SourceUpdater::Changes>> SourceUpdater::check(QString repositoryUrl)
 {
     DownloadRequest request;
     request.url = directoryUrl(repositoryUrl) + "index.yaml";
@@ -228,7 +238,7 @@ Task<Result<SourceUpdater::Changes>> SourceUpdater::check(const QString &reposit
             if (!find(remoteEntries, entry.id))
             {
                 if (isSource)
-                    changes.removed.append(entry.name);
+                    changes.removed.append(entry);
                 else
                     changes.removedLibraries++;
             }
@@ -273,13 +283,12 @@ Task<Result<QList<QSharedPointer<MangaSourceBase>>>> SourceUpdater::install(Chan
         else if (!writeFile(downloads + "/" + files[i], job->buffer))
             result = Err(Error::Storage, QString("Couldn't write %1.").arg(files[i]));
     }
-    if (result)
-        result = writeInstalled(changes.index, entryDirs, {});
-    removeDir(downloads);
     if (!result)
+    {
+        removeDir(downloads);
         co_return Err(result.error());
-
-    QStringList errors;
-    auto sources = SourceRegistry::loadDirectory(networkManager, installedDir, &errors);
-    co_return sources;
+    }
+    auto installed = writeInstalled(changes.index, entryDirs, {});
+    removeDir(downloads);
+    co_return installed;
 }

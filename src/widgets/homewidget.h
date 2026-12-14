@@ -29,10 +29,10 @@ public:
     // The enabled ones are shown, with the list of the current one.
     void setSources(SourceRegistry *sources);
     // e.g. updated: the list is shown again if it is the one of the current source
-    void mangaListChanged(const QString &source);
+    void mangaListChanged(const QString &sourceId);
 
 signals:
-    void mangaSourceClicked(const QString &source);
+    void mangaSourceClicked(const QString &sourceId);
     // the filter wants the on-screen keyboard, or not anymore
     void virtualKeyboardRequested(bool show);
     void mangaClicked(const QString &mangaurl, const QString &mangatitle);
@@ -51,7 +51,7 @@ private:
 
     MangaListStore *mangaLists;
     SourceRegistry *sources;
-    // empty when none is chosen
+    // the id of the one whose list is shown, empty when none is chosen
     QString currentSource;
 
     QStringList filteredMangaTitles;
@@ -66,7 +66,7 @@ private:
     void adjustUI();
 
     void updateSourcesList();
-    void currentSourceChanged(const QString &source);
+    void currentSourceChanged(const QString &sourceId);
     void updateMangaSourceSelection();
     void adjustSourcesHeight();
 };

@@ -141,8 +141,15 @@ bool MangaReaderWidget::gestureEvent(QGestureEvent *event)
             emit advancPageClicked(
                 conditionalReverse(Forward, settings->swipeAdvance != AdvancePageGestureDirection::Right));
         }
-        else if (swipe->hotSpot().y() < this->height() * SIZES.readerBottomMenuThreshold && angle > 245 &&
-                 angle < 295)
+        else if (ui->mangaImageWidget->hasScrolled())
+        {
+            // a drag that scrolled a tall page isn't a swipe for the menu
+        }
+        else if (pos.y() < this->height() * SIZES.readerBottomMenuThreshold && angle > 245 && angle < 295)
+        {
+            showMenuBar(true);
+        }
+        else if (pos.y() > this->height() * (1 - SIZES.readerBottomMenuThreshold) && angle > 65 && angle < 115)
         {
             showMenuBar(true);
         }
@@ -206,6 +213,11 @@ void MangaReaderWidget::updateCurrentIndex(const ReadingProgress &progress)
     // the neighbours of the previous page, the new ones are queued after the turn (the page itself can show
     // up later than that when it has to be downloaded first)
     prefetchQueue.clear();
+}
+
+void MangaReaderWidget::setCurrentManga(QSharedPointer<MangaInfo> manga)
+{
+    gotodialog->setManga(manga);
 }
 
 void MangaReaderWidget::on_pushButtonReaderHome_clicked()
@@ -395,12 +407,6 @@ void MangaReaderWidget::setFrontLightPanelState(int lightmin, int lightmax, int 
         ui->toolButtonLessComfLight->hide();
         ui->toolButtonMoreComfLight->hide();
     }
-}
-
-void MangaReaderWidget::setFrontLightPanelState(int light, int comflight)
-{
-    ui->horizontalSliderLight->setValue(light);
-    ui->horizontalSliderComfLight->setValue(comflight);
 }
 
 void MangaReaderWidget::on_horizontalSliderLight_valueChanged(int value)

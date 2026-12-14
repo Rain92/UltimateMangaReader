@@ -25,7 +25,9 @@ QGestureRecognizer::Result SwipeGestureRecognizer::recognize(QGesture *state, QO
 
     switch (event->type())
     {
+        // a press soon after the one of a tap comes as a double click
         case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
         {
             this->state = State::Started;
             this->startPosition = ev->globalPosition().toPoint();
@@ -124,6 +126,7 @@ QGestureRecognizer::Result TapGestureRecognizer::recognize(QGesture *state, QObj
     switch (event->type())
     {
         case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
         {
             this->position = ev->globalPosition();
             q->setHotSpot(this->position);

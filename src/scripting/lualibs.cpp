@@ -5,6 +5,7 @@
 #include "lualibs.h"
 
 #include <QRegularExpression>
+#include <QStringDecoder>
 #include <QTextDocument>
 
 #include "greyscaleimage.h"
@@ -204,7 +205,7 @@ struct Regex
 
 static const char *textType = "umr.Text";
 
-// The subjects are valid UTF-16 (QString::fromUtf8() replaces what isn't UTF-8) and the searches start and end at
+// The subjects are valid UTF-16 (decodeSubject() replaces what isn't UTF-8) and the searches start and end at
 // whole characters (PositionMap), so PCRE2 needn't check the subject again for every search: it checked all of it
 // up to the limit, which took most of the time of a search (and the searches of the items of a page together took
 // time quadratic in its size).
@@ -216,6 +217,15 @@ static int collect(lua_State *L)
 {
     static_cast<T *>(lua_touserdata(L, 1))->~T();
     return 0;
+}
+
+// The text of a subject. Unlike QString::fromUtf8() it keeps a BOM at the start (the positions would be 3 bytes
+// off).
+static QString decodeSubject(const char *chars, size_t length)
+{
+    QStringDecoder decoder(QStringDecoder::Utf8,
+                           QStringConverter::Flag::ConvertInitialBom | QStringConverter::Flag::Stateless);
+    return decoder(QByteArrayView(chars, qsizetype(length)));
 }
 
 // The subject of a search: a re.text() or a string (converted now).
@@ -232,7 +242,7 @@ public:
         }
         size_t length = 0;
         const char *chars = luaL_checklstring(L, index, &length);
-        owned = QString::fromUtf8(chars, qsizetype(length));
+        owned = decodeSubject(chars, length);
         ownedMap.reset(&owned, qsizetype(length));
         string = &owned;
         map = &ownedMap;
@@ -367,6 +377,15 @@ static int regexAll(lua_State *L)
     return 1;
 }
 
+// The collector only sees the userdata, it should work as if a text of these characters was allocated as well. Under
+// 512 characters there's nothing to add: a step of 0 would run a whole step (a full collection, once per chapter of
+// a long list).
+static void accountText(lua_State *L, qsizetype characters)
+{
+    if (int kb = int(characters * 2 / 1024); kb > 0)
+        lua_gc(L, LUA_GCSTEP, kb);
+}
+
 // the state of rx:matches(): the subject, its positions and the iterator over it
 struct Matches
 {
@@ -383,7 +402,13 @@ static int matchesNext(lua_State *L)
 {
     auto state = static_cast<Matches *>(lua_touserdata(L, lua_upvalueindex(1)));
     if (!state->it.hasNext())
+    {
+        // the copy of a string goes at the end, not when the collector gets to the iterator
+        state->it = {};
+        state->ownedMap.reset(nullptr, -1);
+        state->subject = QString();
         return 0;
+    }
     pushMatch(L, state->it.next(), state->names, state->map);
     return 1;
 }
@@ -406,6 +431,8 @@ static int regexMatches(lua_State *L)
     {
         state->ownedMap.reset(&state->subject, qsizetype(lua_rawlen(L, 2)));
         state->map = &state->ownedMap;
+        // the collector should see the copy, also for a loop that ends early
+        accountText(L, state->subject.size());
     }
     if (start >= 0 && start <= size)
         state->it = regex->rx.globalMatchView(QStringView(state->subject).left(size), start,
@@ -428,7 +455,12 @@ static int globalMatchNext(lua_State *L)
 {
     auto state = static_cast<GlobalMatch *>(lua_touserdata(L, lua_upvalueindex(1)));
     if (!state->it.hasNext())
+    {
+        // the copy of a string goes at the end, not when the collector gets to the iterator
+        state->it = {};
+        state->subject = QString();
         return 0;
+    }
     return pushCaptures(L, state->it.next());
 }
 
@@ -443,6 +475,9 @@ static int regexGmatch(lua_State *L)
     auto state = static_cast<GlobalMatch *>(lua_newuserdatauv(L, sizeof(GlobalMatch), 0));
     new (state) GlobalMatch{*subject.string, {}};
     luaL_setmetatable(L, globalMatchType);
+    // the collector should see the copy, also for a loop that ends early
+    if (!subject.text)
+        accountText(L, state->subject.size());
     if (start >= 0 && start <= size)
         state->it = regex->rx.globalMatchView(QStringView(state->subject).left(size), start,
                                               QRegularExpression::NormalMatch, unchecked);
@@ -512,12 +547,12 @@ static int reText(lua_State *L)
     size_t length = 0;
     const char *chars = luaL_checklstring(L, 1, &length);
     auto text = static_cast<Text *>(lua_newuserdatauv(L, sizeof(Text), 0));
-    new (text) Text{QString::fromUtf8(chars, qsizetype(length)), PositionMap()};
+    new (text) Text{decodeSubject(chars, length), PositionMap()};
     text->map.reset(&text->text, qsizetype(length));
     luaL_setmetatable(L, textType);
-    // The collector only sees the userdata, it should work as if the text was allocated as well. (Without this
-    // the texts of a list update with hundreds of pages pile up: 180 MB more on the device for MangaTown.)
-    lua_gc(L, LUA_GCSTEP, int(text->text.size() * 2 / 1024));
+    // (Without this the texts of a list update with hundreds of pages pile up: 180 MB more on the device for
+    // MangaTown.)
+    accountText(L, text->text.size());
     return 1;
 }
 

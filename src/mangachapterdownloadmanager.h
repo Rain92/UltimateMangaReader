@@ -24,6 +24,9 @@ public:
                                 QObject *parent = nullptr);
 
     void cancelDownloads();
+    // Drops the downloads of the source (e.g. it was removed with its cache), the image downloads that
+    // already run go on.
+    void cancelSource(const QString &sourceId);
     bool isRunning() const { return running; }
     void downloadMangaChapters(QSharedPointer<MangaInfo> mangaInfo, int fromChapter, int toChapterInclusive);
     // downloads the chapters again that didn't complete since the downloads were started
@@ -49,6 +52,11 @@ private:
     // done (all by chapter url)
     int currentGeneration;
     QSharedPointer<MangaInfo> currentManga;
+    // its source was removed (cancelSource()), its info isn't saved anymore
+    bool currentRemoved;
+    // the message that the rest isn't available offline was shown
+    bool offlineNotified;
+    void notifyOffline();
     QSet<QString> currentFailed;
     QList<QPair<QString, QString>> currentImagePaths;
     QList<MangaChapterRange> failedChapters;

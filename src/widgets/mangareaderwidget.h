@@ -30,10 +30,10 @@ public:
 
     void showImage(const QString &path);
     void updateCurrentIndex(const ReadingProgress &progress);
+    void setCurrentManga(QSharedPointer<MangaInfo> manga);
 
     void setFrontLightPanelState(int lightmin, int lightmax, int light, int comflightmin, int comflightmax,
                                  int comflight);
-    void setFrontLightPanelState(int light, int comflight);
 
     // Decodes a page that is on disk into the cache in the background (the pages next to the current one).
     void prefetchImage(const QString &path);

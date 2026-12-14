@@ -8,8 +8,9 @@
 
 // The libraries of the source scripts besides Lua's own:
 // - re: regular expressions (QRegularExpression, Perl syntax). Positions are byte positions in the UTF-8 text,
-//   like the ones of Lua's string functions. The searches take an optional init (where they start) and limit (the
-//   text ends before it, the matches lie before it).
+//   like the ones of Lua's string functions (bytes that aren't UTF-8 become U+FFFD, which shifts the
+//   positions after them). The searches take an optional init (where they start) and limit (the text ends
+//   before it, the matches lie before it).
 // - text: trim, simplify (whitespace like QString), lower, upper (all of Unicode).
 // - html: text (the plain text of html), genres.
 // - json: decode (into tables; null is json.null).
@@ -17,7 +18,7 @@
 // - proto: decode (the fields of a protobuf message by their numbers, see protoDecode()); common.lua adds the
 //   accessors of the fields (proto.int, proto.bytes, proto.message, proto.messages).
 // - raise(code, message [, status]): fails with an error of the app (code: "failed", "network", "timeout",
-//   "cancelled", "http", "parse", "notfound", "storage").
+//   "cancelled", "http", "parse", "notfound", "storage", "offline").
 namespace lua
 {
 void openLibraries(lua_State *L);

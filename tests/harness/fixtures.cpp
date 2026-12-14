@@ -30,6 +30,9 @@ Fixtures::Mode mode = Fixtures::Mode::Live;
 QString directory;
 QHash<QString, Response> responses;
 QStringList missingRequests;
+bool offline = false;
+int offlineRequestCount = 0;
+int requestCount = 0;
 
 QString requestKey(QNetworkAccessManager::Operation op, const QNetworkRequest &request)
 {
@@ -308,6 +311,33 @@ private:
     }
 };
 
+// Fails like a request without a connection: the host isn't found.
+class OfflineReply : public BufferedReply
+{
+public:
+    OfflineReply(QNetworkAccessManager *manager, QNetworkAccessManager::Operation op, const QNetworkRequest &request)
+        : BufferedReply(manager, op, request)
+    {
+        // like the network: later, from the event loop
+        QMetaObject::invokeMethod(
+            this, [this]() { fail(HostNotFoundError, QString("Host %1 not found").arg(url().host())); },
+            Qt::QueuedConnection);
+    }
+
+    void abort() override { fail(OperationCanceledError, "Operation canceled"); }
+
+private:
+    void fail(NetworkError code, const QString &message)
+    {
+        if (isFinished())
+            return;
+        setError(code, message);
+        emit errorOccurred(code);
+        setFinished(true);
+        emit finished();
+    }
+};
+
 QString bodiesDir()
 {
     return directory + "/bodies/";
@@ -361,12 +391,7 @@ bool install(Mode newMode, const QString &dir)
     directory = dir;
     responses.clear();
     missingRequests.clear();
-
-    if (mode == Mode::Live)
-    {
-        NetworkAccessManager::interceptor = nullptr;
-        return true;
-    }
+    requestCount = 0;
 
     if (mode == Mode::Replay && !load())
         return false;
@@ -375,6 +400,15 @@ bool install(Mode newMode, const QString &dir)
         [](QNetworkAccessManager *manager, QNetworkAccessManager::Operation op, const QNetworkRequest &request,
            const std::function<QNetworkReply *()> &send) -> QNetworkReply *
     {
+        requestCount++;
+        if (offline)
+        {
+            offlineRequestCount++;
+            return new OfflineReply(manager, op, request);
+        }
+        if (mode == Mode::Live)
+            return send();
+
         auto key = requestKey(op, request);
         if (mode == Mode::Record)
             return new RecordingReply(manager, op, request, key, send());
@@ -442,5 +476,20 @@ bool save()
 QStringList missing()
 {
     return missingRequests;
+}
+
+int requests()
+{
+    return requestCount;
+}
+
+void setOffline(bool on)
+{
+    offline = on;
+}
+
+int offlineRequests()
+{
+    return offlineRequestCount;
 }
 }  // namespace Fixtures

@@ -49,9 +49,9 @@ void UpdateMangaListsDialog::resetUI()
     if (progressToken)
     {
         if (!updateCompleted)
-            for (auto [name, progress] : progressToken->sourcesProgress.asKeyValueRange())
+            for (auto [id, progress] : progressToken->sourcesProgress.asKeyValueRange())
                 if (progress == 100)
-                    sources->setChecked(name, false);
+                    sources->setChecked(id, false);
 
         disconnect(progressToken.get(), &UpdateProgressToken::updateError, this,
                    &UpdateMangaListsDialog::updateError);
@@ -103,9 +103,9 @@ void UpdateMangaListsDialog::updateError(const QString &message)
 void UpdateMangaListsDialog::on_pushButtonOk_clicked()
 {
     // a retry continues where the sources stopped (the token keeps what they got done)
-    for (const auto &name : sources->checkedNames())
-        if (!progressToken->sourcesProgress.contains(name))
-            progressToken->sourcesProgress.insert(name, 0);
+    for (const auto &id : sources->checkedIds())
+        if (!progressToken->sourcesProgress.contains(id))
+            progressToken->sourcesProgress.insert(id, 0);
 
     if (progressToken->sourcesProgress.count() == 0)
         return;
@@ -119,6 +119,8 @@ void UpdateMangaListsDialog::on_pushButtonOk_clicked()
 void UpdateMangaListsDialog::on_pushButtonCancel_clicked()
 {
     progressToken->canceled = true;
+    // the next update has a new token, what the sources got done would only take memory
+    progressToken->clearResumeStates();
     close();
 }
 

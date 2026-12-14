@@ -12,9 +12,9 @@ ReadingProgress::ReadingProgress(const MangaIndex &index, const QString &chapter
 {
 }
 
-ReadingProgress::ReadingProgress(const QString &sourceName, const QString &mangaUrl) : ReadingProgress()
+ReadingProgress::ReadingProgress(const QString &sourceId, const QString &mangaUrl) : ReadingProgress()
 {
-    deserialize(sourceName, mangaUrl);
+    deserialize(sourceId, mangaUrl);
 }
 
 // the progress that serializeLater() kept, by the directory of the manga
@@ -38,16 +38,23 @@ static void write(const QString &dir, const ReadingProgress &progress)
         qDebug() << "Couldn't save the reading progress in" << dir;
 }
 
-void ReadingProgress::serialize(const QString &sourceName, const QString &mangaUrl)
+// as it's written: the url relative to the source, like the info (see SourceUrls)
+static ReadingProgress stored(const QString &sourceId, ReadingProgress progress)
 {
-    auto dir = CONF.mangainfodir(sourceName, mangaUrl);
-    pending().remove(dir);
-    write(dir, *this);
+    progress.chapterUrl = SourceUrls::relative(sourceId, progress.chapterUrl);
+    return progress;
 }
 
-void ReadingProgress::serializeLater(const QString &sourceName, const QString &mangaUrl)
+void ReadingProgress::serialize(const QString &sourceId, const QString &mangaUrl)
 {
-    pending().insert(CONF.mangainfodir(sourceName, mangaUrl), *this);
+    auto dir = CONF.mangainfodir(sourceId, mangaUrl);
+    pending().remove(dir);
+    write(dir, stored(sourceId, *this));
+}
+
+void ReadingProgress::serializeLater(const QString &sourceId, const QString &mangaUrl)
+{
+    pending().insert(CONF.mangainfodir(sourceId, mangaUrl), stored(sourceId, *this));
 }
 
 void ReadingProgress::flushPending()
@@ -57,16 +64,17 @@ void ReadingProgress::flushPending()
         write(it.key(), it.value());
 }
 
-bool ReadingProgress::deserialize(const QString &sourceName, const QString &mangaUrl)
+bool ReadingProgress::deserialize(const QString &sourceId, const QString &mangaUrl)
 {
-    auto kept = pending().constFind(CONF.mangainfodir(sourceName, mangaUrl));
+    auto kept = pending().constFind(CONF.mangainfodir(sourceId, mangaUrl));
     if (kept != pending().cend())
     {
         *this = kept.value();
+        chapterUrl = SourceUrls::absolute(sourceId, chapterUrl);
         return true;
     }
 
-    QFile file(CONF.mangainfodir(sourceName, mangaUrl) + "progress.dat");
+    QFile file(CONF.mangainfodir(sourceId, mangaUrl) + "progress.dat");
 
     if (!file.open(QIODevice::ReadOnly))
         return false;
@@ -81,15 +89,16 @@ bool ReadingProgress::deserialize(const QString &sourceName, const QString &mang
         *this = ReadingProgress();
         return false;
     }
+    chapterUrl = SourceUrls::absolute(sourceId, chapterUrl);
     return true;
 }
 
-bool ReadingProgress::locate(const MangaChapterCollection &chapters)
+bool ReadingProgress::locate(const QString &sourceId, const MangaChapterCollection &chapters)
 {
     auto old = index;
     numChapters = chapters.count();
 
-    int chapter = chapters.findChapter(chapterUrl);
+    int chapter = chapters.findChapter(sourceId, chapterUrl);
     if (chapter >= 0)
     {
         index.chapter = chapter;

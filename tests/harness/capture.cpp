@@ -41,7 +41,7 @@ static QString pixelHash(const QImage &image)
 static int captureImage(MangaRepository &repository, MangaSourceBase *source, const QString &path,
                         const ImageLink &image)
 {
-    auto job = repository.downloadImage(source->name, image, path);
+    auto job = repository.downloadImage(source->id, image, path);
     if (!job)
     {
         out << "      image: no job\n";
@@ -87,7 +87,7 @@ static int capturePages(MangaRepository &repository, MangaSourceBase *source, co
 
         // the tokens are made up per session
         QStringList headers;
-        for (const auto &h : repository.imageDownload(source->name, img.value(), "").image.headers)
+        for (const auto &h : repository.imageDownload(source->id, img.value(), "").image.headers)
             headers << QString::fromLatin1(h.name + ": " +
                                            (h.name == "Plus-Vw-Token" || h.name == "SESSION-TOKEN"
                                                 ? QByteArray("<token>")
@@ -95,7 +95,8 @@ static int capturePages(MangaRepository &repository, MangaSourceBase *source, co
         out << "      headers: " << headers.join(" | ") << "\n";
         if (images && p == 0)
         {
-            auto path = CONF.mangaimagesdir(source->name, mangaUrl) + CONF.pagefilename(chapters[c].chapterUrl, p);
+            auto path = CONF.mangaimagesdir(source->id, mangaUrl) +
+                        CONF.pagefilename(source->id, chapters[c].chapterUrl, p);
             failures += captureImage(repository, source, path, img.value());
         }
     }
@@ -198,8 +199,9 @@ int captureMangas(MangaRepository &repository, MangaSourceBase *source, const QS
 int captureList(MangaSourceBase *source, MangaList *result)
 {
     UpdateProgressToken token;
+    token.currentSourceId = source->id;
     token.currentSourceName = source->name;
-    token.sourcesProgress.insert(source->name, 0);
+    token.sourcesProgress.insert(source->id, 0);
 
     auto update = source->fetchMangaList(&token, MangaList()).wait();
     const auto &list = update.list;
@@ -229,22 +231,18 @@ int captureList(MangaSourceBase *source, MangaList *result)
     }
     out << "  hash: " << hash.result().toHex().left(16) << "\n";
 
-    // HARNESS_LIST_SAVE: the list into the cache (mangalists/<source>_mangalist.dat, see --cache) like the app saves
+    // HARNESS_LIST_SAVE: the list into the cache (mangalists/<id>_mangalist.dat, see --cache) like the app saves
     // an update, e.g. for the lists of a release
     if (!qEnvironmentVariableIsEmpty("HARNESS_LIST_SAVE") && update.status != MangaListUpdate::Failed)
     {
         MangaListStore store;
-        auto &saved = store.list(source->name);
-        saved = list;
-        saved.filter();
-        saved.sortBy(store.order());
         MangaListStore check;
-        if (!store.save(source->name) || !check.reload(source->name))
+        if (!store.replace(source->id, list) || !check.reload(source->id))
         {
             out << "  saved: FAILED\n";
             return 1;
         }
-        out << "  saved: " << check.list(source->name).size << " entries\n";
+        out << "  saved: " << check.list(source->id).size << " entries\n";
     }
 
     if (result)

@@ -2,22 +2,24 @@
 
 Favorite::Favorite() = default;
 
-Favorite::Favorite(const QString &sourceName, const QString &title,
+Favorite::Favorite(const QString &sourceId, const QString &title,
                    const QString &mangaurl)
-    : sourceName(sourceName), title(title), mangaUrl(mangaurl)
+    : sourceId(sourceId), title(title), mangaUrl(mangaurl)
 {
 }
 
 QDataStream &operator<<(QDataStream &str, const Favorite &m)
 {
-    str << m.title << m.sourceName << m.mangaUrl;
+    // relative to the source, like the info (see SourceUrls)
+    str << m.title << m.sourceId << SourceUrls::relative(m.sourceId, m.mangaUrl);
 
     return str;
 }
 
 QDataStream &operator>>(QDataStream &str, Favorite &m)
 {
-    str >> m.title >> m.sourceName >> m.mangaUrl;
+    str >> m.title >> m.sourceId >> m.mangaUrl;
+    m.mangaUrl = SourceUrls::absolute(m.sourceId, m.mangaUrl);
 
     return str;
 }

@@ -1,5 +1,7 @@
 #include "imageprocessor.h"
 
+#include <QImageReader>
+
 #include "greyscaleimage.h"
 #include "imageprocessingnative.h"
 #include "imageprocessingqt.h"
@@ -56,11 +58,15 @@ ImageProcessor::ImageProcessor(QObject *parent)
 
     // page turns on the gui thread shouldn't have to wait for preloads
     QMetaObject::invokeMethod(&worker, [] { lowerThreadPriority(); }, Qt::QueuedConnection);
+
+    // Qt's decoders (the fallback, covers) get the limit of the native ones, not Qt's default of 256 MB
+    QImageReader::setAllocationLimit(maxDecodeMemoryMB);
 }
 
 ImageProcessor::~ImageProcessor()
 {
-    // pending requests are dropped, the running one finishes first
+    // The running request finishes first, and so do the ones that were already queued when the worker started its
+    // current batch of events (the loop only stops after the batch). The ones posted later are dropped.
     thread.quit();
     thread.wait();
 }
@@ -75,23 +81,25 @@ quint64 ImageProcessor::process(const ImageProcessingRequest &request)
         [this, id, request]
         {
             QImage image;
+            bool saved = false;
             try
             {
                 image = processDownloadedImage(request);
                 // e.g. the page the reader waits for shows up while it is saved
                 emit processed(id, image);
-                if (!image.isNull() && !saveQImageAsJpeg(image, request.filepath))
-                {
+                saved = !image.isNull() && saveQImageAsJpeg(image, request.filepath);
+                if (!image.isNull() && !saved)
                     qDebug() << "Couldn't save" << request.filepath;
-                    image = QImage();
-                }
             }
             catch (const std::bad_alloc &)
             {
-                // an exception would end the thread's event loop and the app with it
+                // an exception would end the thread's event loop and the app with it. A failure, also after
+                // the processing (the page isn't saved).
+                image = QImage();
+                saved = false;
                 qDebug() << "Out of memory processing" << request.filepath;
             }
-            emit finished(id, image);
+            emit finished(id, image, saved);
             pending.deref();
         },
         Qt::QueuedConnection);

@@ -59,7 +59,8 @@ public:
     // the url that answered (after redirects)
     QString url;
     bool isCompleted;
-    // why it failed (Timeout, Cancelled, Http with the status, Network, Storage for a file that can't be written)
+    // why it failed (Timeout, Cancelled, Http with the status, Network, Storage for a file that can't be written,
+    // Offline when it wasn't tried (NetworkManager::isOffline()), Failed for an image that couldn't be processed)
     Error error;
     // of the last response, also of failed ones (0 without a response, e.g. no connection)
     int httpStatus;
@@ -72,13 +73,21 @@ public:
     bool isFinished() const;
 
     void start();
-    // Starts over (e.g. after it failed).
+    // Starts over (e.g. after it failed), through the attemptGate like a retry.
     void restart();
     // Stops the download, it fails.
     void cancel();
+    // Stops the download (or fails it without a request, before start()) with error, e.g. Error::offline().
+    void fail(const Error &error);
+
+    // Decides when an attempt after the first start sends its request (a retry, a restart, the retry of a second
+    // request): calls attempt at once, later, or not at all and fails the job. Set by the NetworkManager (offline,
+    // a connect that runs, see NetworkManager::startJob()), without one the attempts go ahead at once.
+    std::function<void(DownloadJobBase *job, std::function<void()> attempt)> attemptGate;
 
     // Waits until the download finished, at most maxWait ms (no limit if <= 0, the download's timeout ends it).
-    // The download goes on after maxWait (others may wait for it too). Returns whether it completed.
+    // The download goes on after maxWait (others may wait for it too). Returns whether it completed. Used by
+    // the harness only (the app awaits jobs in coroutines).
     bool await(int maxWait = 0);
 
     // Counts reply as active until it finished or got destroyed, and ignores its TLS errors unless verifyTls
@@ -89,7 +98,8 @@ public:
     // Counts as one more active reply until the returned handle is released (e.g. while waiting to retry: the
     // device mustn't go to standby then, it would stop the timer). The blocking waits for downloads hold it.
     static std::shared_ptr<void> holdActivity();
-    // Waits ms in an event loop (e.g. between throttled requests), holding the activity.
+    // Waits ms in an event loop (e.g. between throttled requests), holding the activity. Used by the harness
+    // only.
     static void waitMs(qint64 ms);
 
     // The User-Agent that requests get by default (some hosts reject Qt's).
@@ -107,8 +117,13 @@ protected:
 
     // Sends the request of an attempt (the first one and the retries).
     virtual void startAttempt() = 0;
+    // Runs attempt through the attemptGate, not after the run finished or was restarted meanwhile.
+    void gatedAttempt(std::function<void()> attempt);
     // Clears the response for another run.
     virtual void resetState();
+    // Stops what the run still does, without its handlers (when it's aborted or restarted): the request, and
+    // in subclasses their own requests, timers and files.
+    virtual void abortRequests();
 
     // A prepared request of the job to url (GET, or HEAD for a headOnly request).
     QNetworkReply *send(const QString &url);
@@ -117,14 +132,18 @@ protected:
     // After an attempt failed: starts another one later, if the error may go away and the retries and the time
     // allow it. Returns whether it will.
     bool retryLater(QNetworkReply *reply);
+    // The wait before another attempt after reply failed, when retries were made already. -1 if there is none: the
+    // error won't go away, or the retries or the time don't allow it.
+    qint64 nextRetryDelay(QNetworkReply *reply, int retries) const;
 
     // Finish the run. The signal is emitted from the event loop (not for a run that was restarted meanwhile).
     void finishCompleted();
     void finishFailed(const Error &error);
-    // Stops the running request and fails with error.
+    // Fails with error and stops the run (abortRequests()).
     void abortWith(const Error &error);
 
-    // Http with the status, or Network without an answer: "Download error 404: ..."
+    // Http with an error status: "Download error 404: ...". Otherwise Network or Timeout: no answer, or one that
+    // broke off (the status is kept).
     static Error replyError(QNetworkReply *reply);
 
 private:
@@ -137,12 +156,9 @@ private:
     // held while the job waits to try again, see holdActivity()
     std::shared_ptr<void> retryHold;
 
-    // Errors that may go away by trying again: no answer, a timeout, rate limits, server errors and the
-    // request's retryStatuses.
+    // Errors that may go away by trying again: no answer or one that broke off, a timeout, rate limits, server
+    // errors and the request's retryStatuses.
     bool isTransientError(QNetworkReply *reply) const;
     // The pause the server asks for (Retry-After), -1 if it doesn't.
     static qint64 retryAfter(QNetworkReply *reply);
 };
-
-// Calls lambda (on the job's thread) when the job completes, the job is kept until it finished.
-void executeOnJobCompletion(QSharedPointer<DownloadJobBase> job, std::function<void()> lambda);

@@ -3,6 +3,8 @@
 #include <QSaveFile>
 #include <QtConcurrent/QtConcurrent>
 
+#include <deque>
+
 #include "cachefile.h"
 #include "imageprocessingnative.h"
 #include "mangainfo.h"
@@ -29,6 +31,7 @@ FavoritesManager::FavoritesManager(SourceRegistry *sources, MangaRepository *rep
     deserialize();
 
     connect(sources, &SourceRegistry::sourcesChanged, this, &FavoritesManager::sourcesChanged);
+    connect(repository, &MangaRepository::infoMoved, this, &FavoritesManager::infoMoved);
 
     // the checks that failed without a connection are worth repeating right away
     connect(networkManager, &NetworkManager::wifiConnectFinished, this,
@@ -106,10 +109,16 @@ void FavoritesManager::serialize()
         qDebug() << "Couldn't save the favorites";
 }
 
+QString FavoritesManager::sourceName(int i) const
+{
+    return sources->name(entries[i].favorite.sourceId);
+}
+
 int FavoritesManager::indexOf(const Favorite &fav) const
 {
     for (int i = 0; i < entries.size(); i++)
-        if (entries[i].favorite.sourceName == fav.sourceName && entries[i].favorite.mangaUrl == fav.mangaUrl)
+        if (entries[i].favorite.sourceId == fav.sourceId &&
+            SourceUrls::same(fav.sourceId, entries[i].favorite.mangaUrl, fav.mangaUrl))
             return i;
 
     return -1;
@@ -117,7 +126,7 @@ int FavoritesManager::indexOf(const Favorite &fav) const
 
 int FavoritesManager::indexOf(const MangaInfo *info) const
 {
-    return info ? indexOf(Favorite(info->sourceName, info->title, info->url)) : -1;
+    return info ? indexOf(Favorite(info->sourceId, info->title, info->url)) : -1;
 }
 
 bool FavoritesManager::isFavorite(QSharedPointer<MangaInfo> info) const
@@ -136,7 +145,7 @@ bool FavoritesManager::toggleFavorite(QSharedPointer<MangaInfo> info)
     }
 
     Entry entry{Favorite::fromMangaInfo(info.get()), info, {}};
-    entry.progress.deserialize(info->sourceName, info->url);
+    entry.progress.deserialize(info->sourceId, info->url);
     connectInfo(info);
     entries.prepend(entry);
     serialize();
@@ -145,17 +154,17 @@ bool FavoritesManager::toggleFavorite(QSharedPointer<MangaInfo> info)
     return true;
 }
 
-int FavoritesManager::countOf(const QString &sourceName) const
+int FavoritesManager::countOf(const QString &sourceId) const
 {
     return int(std::count_if(entries.cbegin(), entries.cend(),
-                             [&sourceName](const Entry &entry) { return entry.favorite.sourceName == sourceName; }));
+                             [&sourceId](const Entry &entry) { return entry.favorite.sourceId == sourceId; }));
 }
 
-void FavoritesManager::removeFavoritesOf(const QString &sourceName)
+void FavoritesManager::removeFavoritesOf(const QString &sourceId)
 {
     bool removed = false;
     for (int i = int(entries.size()) - 1; i >= 0; i--)
-        if (entries[i].favorite.sourceName == sourceName)
+        if (entries[i].favorite.sourceId == sourceId)
         {
             removeAt(i);
             removed = true;
@@ -180,13 +189,25 @@ void FavoritesManager::moveFavoriteToFront(int i)
     emit favoriteMoved(i, 0);
 }
 
+// The favorites of a disabled source have no info, they come back when it's enabled again. The ones of a source that
+// isn't there (removed, or it failed to load) keep the cached one: they can be opened (and unfavorited there).
+bool FavoritesManager::hasInfo(const QString &sourceId) const
+{
+    return sources->isEnabled(sourceId) || !isSourceAvailable(sourceId);
+}
+
+bool FavoritesManager::isSourceAvailable(const QString &sourceId) const
+{
+    return !sources->source(sourceId).isNull();
+}
+
 void FavoritesManager::loadEntry(Entry &entry)
 {
     const auto &fav = entry.favorite;
     entry.info = nullptr;
-    if (sources->isEnabled(fav.sourceName))
-        entry.info = repository->cachedInfo(fav.sourceName, fav.mangaUrl, fav.title);
-    entry.progress = ReadingProgress(entry.favorite.sourceName, entry.favorite.mangaUrl);
+    if (hasInfo(fav.sourceId))
+        entry.info = repository->cachedInfo(fav.sourceId, fav.mangaUrl, fav.title);
+    entry.progress = ReadingProgress(entry.favorite.sourceId, entry.favorite.mangaUrl);
     connectInfo(entry.info);
 }
 
@@ -199,21 +220,23 @@ void FavoritesManager::sourcesChanged()
     for (int i = 0; i < entries.count(); i++)
     {
         auto &entry = entries[i];
-        bool enabled = sources->isEnabled(entry.favorite.sourceName);
-        if (enabled == !entry.info.isNull())
-            continue;
-
-        if (enabled)
+        bool shown = hasInfo(entry.favorite.sourceId);
+        if (shown && entry.info.isNull())
         {
             loadEntry(entry);
+            // its row has no cover yet, if the list was shown
+            if (thumbnailPixelRatio > 0)
+                queueThumbnail(i);
         }
-        else
+        else if (!shown && !entry.info.isNull())
         {
             entry.info->disconnect(this);
             entry.info.reset();
         }
+        // also the others: an update of the sources can rename their source, or remove it
         emit favoriteChanged(i);
     }
+    startThumbnailBatch();
 }
 
 void FavoritesManager::loadInfos()
@@ -246,7 +269,7 @@ void FavoritesManager::chaptersMoved()
         return;
 
     // the info located the chapter of the progress again (updatedSignal follows)
-    entries[i].progress = ReadingProgress(entries[i].favorite.sourceName, entries[i].favorite.mangaUrl);
+    entries[i].progress = ReadingProgress(entries[i].favorite.sourceId, entries[i].favorite.mangaUrl);
 }
 
 void FavoritesManager::infoUpdated(bool newChapters)
@@ -260,6 +283,23 @@ void FavoritesManager::infoUpdated(bool newChapters)
         moveFavoriteToFront(i);
         i = 0;
     }
+    emit favoriteChanged(i);
+}
+
+void FavoritesManager::infoMoved(QSharedPointer<MangaInfo> info, const QString &oldUrl)
+{
+    int i = indexOf(Favorite(info->sourceId, info->title, oldUrl));
+    if (i < 0)
+        return;
+
+    // (the update that found it there counts for the new url)
+    auto &entry = entries[i];
+    auto lastUpdate = lastUpdates.constFind(entry.favorite.key());
+    entry.favorite.mangaUrl = info->url;
+    if (lastUpdate != lastUpdates.cend())
+        lastUpdates.insert(entry.favorite.key(), *lastUpdate);
+    entry.progress = ReadingProgress(info->sourceId, info->url);
+    serialize();
     emit favoriteChanged(i);
 }
 
@@ -286,13 +326,16 @@ QSharedPointer<MangaInfo> FavoritesManager::requireInfo(int i)
 
     // a copy: the download runs an event loop, the favorites can be reordered or removed meanwhile
     const Favorite fav = entries[i].favorite;
-    if (!sources->isEnabled(fav.sourceName))
+    // without its source only what is cached (e.g. to unfavorite it)
+    if (info && !isSourceAvailable(fav.sourceId))
+        return info;
+    if (!sources->isEnabled(fav.sourceId))
         return {};
 
-    auto res = repository->loadInfo(fav.sourceName, fav.mangaUrl, fav.title).wait();
+    auto res = repository->loadInfo(fav.sourceId, fav.mangaUrl, fav.title).wait();
     if (!res.has_value())
     {
-        emit error(res.error().message);
+        emit error(res.error().userMessage());
         return {};
     }
 
@@ -307,6 +350,12 @@ QSharedPointer<MangaInfo> FavoritesManager::requireInfo(int i)
     return info;
 }
 
+// of lastUpdates, like Favorite::key()
+static QString updateKey(const MangaInfo &info)
+{
+    return info.sourceId + '/' + info.url;
+}
+
 void FavoritesManager::updateInfos()
 {
     loadInfos();
@@ -318,6 +367,9 @@ void FavoritesManager::updateInfos()
         updateAfterConnecting = true;
         return;
     }
+    // nothing is downloaded offline
+    if (networkManager->isOffline())
+        return;
 
     // tab switches would pile up downloads otherwise
     const qint64 minUpdateIntervalMs = 60 * 1000;
@@ -328,11 +380,11 @@ void FavoritesManager::updateInfos()
     {
         // the source might have been disabled since the infos were loaded
         const auto &info = entry.info;
-        if (!info || !sources->isEnabled(info->sourceName))
+        if (!info || !sources->isEnabled(info->sourceId))
             continue;
 
         // also the ones without chapters (e.g. all of them removed at the source)
-        auto &lastUpdate = lastUpdates[info->sourceName + '/' + info->url];
+        auto &lastUpdate = lastUpdates[updateKey(*info)];
         if (lastUpdate.isValid() && lastUpdate.elapsed() < minUpdateIntervalMs)
             continue;
         lastUpdate.start();
@@ -346,21 +398,38 @@ void FavoritesManager::updateInfos()
 
 Task<> FavoritesManager::update(QList<QSharedPointer<MangaInfo>> infos)
 {
-    std::vector<Task<Result<>>> updates;
-    for (const auto &info : std::as_const(infos))
-        updates.push_back(repository->updateInfo(info, false));
+    // a few at a time: all at once would be a burst that the sites throttle (MangaDex answers 400), and the answers
+    // would be parsed back to back while the list is shown
+    const size_t parallel = 3;
 
     int failed = 0;
     Error firstError;
-    for (const auto &update : updates)
+    std::deque<std::pair<QSharedPointer<MangaInfo>, Task<Result<>>>> running;
+    for (qsizetype next = 0; next < infos.size() || !running.empty();)
     {
-        auto result = co_await update;
-        if (!result && !result.error().isCancelled() && failed++ == 0)
-            firstError = result.error();
+        if (next < infos.size() && running.size() < parallel)
+        {
+            // the sources and the favorites can change meanwhile (e.g. an update of the sources removes one)
+            const auto &info = infos[next++];
+            if (sources->isEnabled(info->sourceId) && indexOf(info.get()) >= 0)
+                running.emplace_back(info, repository->updateInfo(info, false));
+            continue;
+        }
+
+        auto [info, task] = running.front();
+        running.pop_front();
+        auto result = co_await task;
+        if (!result && !result.error().isCancelled())
+        {
+            // tried again by the next update (e.g. a tab switch), not only after the interval
+            lastUpdates.remove(updateKey(*info));
+            if (failed++ == 0)
+                firstError = result.error();
+        }
     }
 
-    // without a connection that's no news
-    if (failed > 0 && networkManager->connected)
+    // without a connection that's no news (also not while it's checked whether the connection is gone)
+    if (failed > 0 && !networkManager->mayBeOffline(firstError))
         emit error(failed == 1 ? "Couldn't update a favorite: " + firstError.message
                                : QString("Couldn't update %1 favorites: %2").arg(failed).arg(firstError.message));
 }
@@ -404,20 +473,37 @@ void FavoritesManager::clearInvalidFavorites()
     for (const auto &entry : std::as_const(entries))
         all.append(entry.favorite);
 
+    // the ones that couldn't be checked (no connection, a server error) stay
+    int unchecked = 0;
+    Error firstError;
     for (const auto &fav : std::as_const(all))
     {
         int i = indexOf(fav);
-        // the ones of disabled sources have no info, they come back when the source is enabled again
-        if (i < 0 || !sources->isEnabled(fav.sourceName))
+        if (i < 0)
+            continue;
+        // the ones of disabled sources have no info, they come back when the source is enabled again. The ones of a
+        // source that isn't there can't load.
+        bool available = isSourceAvailable(fav.sourceId);
+        if (available && !sources->isEnabled(fav.sourceId))
             continue;
 
-        // the infos that aren't cached are downloaded first, only the ones that fail or have nothing to read
+        // the infos that aren't cached are downloaded first, only the ones that are gone or have nothing to read
         // (e.g. MangaDex titles whose chapters are all external links) are invalid
         auto info = entries[i].info;
-        bool valid = info && !info->chapters.isEmpty();
-        if (!valid && info)
+        bool valid = available && info && !info->chapters.isEmpty();
+        if (available && !valid)
         {
-            auto res = repository->loadInfo(fav.sourceName, fav.mangaUrl, fav.title).wait();
+            if (!networkManager->connected)
+            {
+                if (unchecked++ == 0)
+                    firstError = Error::offline();
+                continue;
+            }
+
+            auto res = repository->loadInfo(fav.sourceId, fav.mangaUrl, fav.title).wait();
+            // the app quits: the rest stays
+            if (!res.has_value() && res.error().isCancelled())
+                break;
 
             i = indexOf(fav);
             if (i < 0)
@@ -428,32 +514,51 @@ void FavoritesManager::clearInvalidFavorites()
                 connectInfo(entries[i].info);
                 valid = !entries[i].info->chapters.isEmpty();
             }
+            // (the site says it's gone, the others couldn't be asked)
+            else if (!res.error().isGone())
+            {
+                if (unchecked++ == 0)
+                    firstError = res.error();
+                continue;
+            }
         }
 
         if (!valid)
         {
-            qDebug() << "Removing invalid favorite:" << fav.sourceName << fav.title << fav.mangaUrl;
+            qDebug() << "Removing invalid favorite:" << fav.sourceId << fav.title << fav.mangaUrl;
             removeAt(i);
         }
     }
     serialize();
+
+    if (unchecked > 0)
+        emit error(unchecked == 1 ? "Couldn't check a favorite, it was kept: " + firstError.userMessage()
+                                  : QString("Couldn't check %1 favorites, they were kept: %2")
+                                        .arg(unchecked)
+                                        .arg(firstError.userMessage()));
+}
+
+// the thumbnail that was made before, null if there is none yet
+static QImage readThumbnail(const QString &thumbnailPath)
+{
+    if (thumbnailPath.isEmpty() || !QFile::exists(thumbnailPath))
+        return QImage();
+
+    return loadQImageFast(thumbnailPath);
 }
 
 // Runs on a worker thread.
 static QImage loadThumbnail(const ThumbnailRequest &request)
 {
-    if (QFile::exists(request.thumbnailPath))
-    {
-        QImage image = loadQImageFast(request.thumbnailPath);
-        if (!image.isNull())
-            return image;
-    }
+    QImage image = readThumbnail(request.thumbnailPath);
+    if (!image.isNull())
+        return image;
 
     // the cover is still being downloaded, its coverLoaded() signal comes later
     if (request.coverPath.isEmpty() || !QFile::exists(request.coverPath))
         return QImage();
 
-    QImage image = loadQImageFast(request.coverPath);
+    image = loadQImageFast(request.coverPath);
     if (image.isNull())
         return image;
 
@@ -476,6 +581,12 @@ void FavoritesManager::loadThumbnails(const QList<int> &indices, qreal pixelRati
         queueThumbnail(i);
 
     startThumbnailBatch();
+}
+
+QImage FavoritesManager::cachedThumbnail(int i) const
+{
+    auto info = entries.value(i).info;
+    return info ? readThumbnail(info->coverThumbnailPath()) : QImage();
 }
 
 void FavoritesManager::queueThumbnail(int i)

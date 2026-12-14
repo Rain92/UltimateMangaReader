@@ -68,7 +68,8 @@ inline void updateLabel(QLabel *caption, QLabel *content, const QString &text)
 
 void MangaInfoWidget::setManga(QSharedPointer<MangaInfo> manga)
 {
-    if (currentmanga != manga)
+    bool other = currentmanga != manga;
+    if (other)
     {
         // the updates of the other mangas (e.g. favorites in the background) aren't shown here
         if (currentmanga)
@@ -83,6 +84,13 @@ void MangaInfoWidget::setManga(QSharedPointer<MangaInfo> manga)
 
     updateInfos();
     updateCover();
+
+    // the same manga again keeps the positions, like its updates
+    if (other)
+    {
+        ui->scrollAreaMangaInfoSummary->verticalScrollBar()->setValue(0);
+        ui->listViewChapters->verticalScrollBar()->setValue(0);
+    }
 }
 
 void MangaInfoWidget::updateManga(bool)
@@ -94,22 +102,23 @@ void MangaInfoWidget::updateManga(bool)
 
 void MangaInfoWidget::updateCover()
 {
-    if (!QFile::exists(currentmanga->coverPath))
+    const QString &path = currentmanga->coverPath;
+    QImage image = QFile::exists(path) ? loadQImageFast(path) : QImage();
+    // none, or it doesn't decode (e.g. an error page that was saved as the cover)
+    if (image.isNull())
     {
         ui->labelMangaInfoCover->clear();
+        return;
     }
+
+    double r = (double)image.height() / image.width();
+
+    if (r >= ((double)SIZES.coverHeight / SIZES.coverWidth))
+        ui->labelMangaInfoCover->setFixedSize(SIZES.coverHeight / r, SIZES.coverHeight);
     else
-    {
-        QPixmap img = QPixmap::fromImage(loadQImageFast(currentmanga->coverPath));
-        double r = (double)img.height() / img.width();
+        ui->labelMangaInfoCover->setFixedSize(SIZES.coverWidth, SIZES.coverWidth * r);
 
-        if (r >= ((double)SIZES.coverHeight / SIZES.coverWidth))
-            ui->labelMangaInfoCover->setFixedSize(SIZES.coverHeight / r, SIZES.coverHeight);
-        else
-            ui->labelMangaInfoCover->setFixedSize(SIZES.coverWidth, SIZES.coverWidth * r);
-
-        ui->labelMangaInfoCover->setPixmap(img);
-    }
+    ui->labelMangaInfoCover->setPixmap(QPixmap::fromImage(image));
 }
 
 void MangaInfoWidget::updateInfos()
@@ -119,13 +128,14 @@ void MangaInfoWidget::updateInfos()
     for (int i = 0; i < currentmanga->chapters.size(); i++)
         list.insert(0, QString("%1: %2").arg(i + 1).arg(currentmanga->chapters[i].chapterTitle));
 
-    QStringListModel *model = new QStringListModel(this);
-    model->setStringList(list);
-
-    if (ui->listViewChapters->model() != nullptr)
-        ui->listViewChapters->model()->deleteLater();
-
-    ui->listViewChapters->setModel(model);
+    auto model = qobject_cast<QStringListModel *>(ui->listViewChapters->model());
+    if (!model)
+    {
+        model = new QStringListModel(this);
+        ui->listViewChapters->setModel(model);
+    }
+    if (model->stringList() != list)
+        model->setStringList(list);
 
     ui->labelMangaInfoTitle->setText(currentmanga->title);
 
@@ -135,9 +145,6 @@ void MangaInfoWidget::updateInfos()
     updateLabel(ui->labelMangaInfoLabelStaus, ui->labelMangaInfoLabelStausContent, currentmanga->status);
 
     ui->labelMangaInfoLabelSummaryContent->setText(currentmanga->summary);
-
-    ui->scrollAreaMangaInfoSummary->verticalScrollBar()->setValue(0);
-    ui->listViewChapters->verticalScrollBar()->setValue(0);
 
     bool enable = currentmanga->chapters.count() > 0;
 

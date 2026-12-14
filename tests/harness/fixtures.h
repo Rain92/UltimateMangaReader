@@ -22,4 +22,11 @@ bool install(Mode mode, const QString &dir);
 bool save();
 // The requests that the fixtures didn't have an answer for (Replay).
 QStringList missing();
+// The requests of the app since install(), in every mode (retries are requests too).
+int requests();
+
+// While offline, every request fails like on a Kobo whose WiFi is off (the host isn't found), in every mode.
+void setOffline(bool offline);
+// The requests that failed so, since the start.
+int offlineRequests();
 }  // namespace Fixtures

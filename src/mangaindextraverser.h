@@ -26,4 +26,9 @@ public:
     {
         return mangaInfo->chapters[chapter];
     };
+
+private:
+    // Loads the page list of a chapter if it isn't loaded yet. Returns the chapter's index afterwards, an update of
+    // the chapters can have moved it meanwhile.
+    Result<int> loadPageList(int chapter);
 };

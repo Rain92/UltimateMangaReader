@@ -14,11 +14,22 @@ DownloadScaledImageJob::DownloadScaledImageJob(QNetworkAccessManager *networkMan
       appendUrl(appendUrl),
       appendReply(),
       appendRetries(0),
+      appendRetryTimer(),
+      appendRetryHold(),
       pageData()
 {
     QObject::connect(imageProcessor, &ImageProcessor::processed, this, &DownloadScaledImageJob::processingDone);
     QObject::connect(imageProcessor, &ImageProcessor::finished, this,
                      &DownloadScaledImageJob::processingFinished);
+
+    appendRetryTimer.setSingleShot(true);
+    QObject::connect(&appendRetryTimer, &QTimer::timeout, this,
+                     [this]()
+                     {
+                         appendRetryHold.reset();
+                         if (!isFinished())
+                             gatedAttempt([this]() { downloadAppendix(); });
+                     });
 }
 
 DownloadScaledImageJob::~DownloadScaledImageJob()
@@ -62,6 +73,18 @@ void DownloadScaledImageJob::resetState()
     processingId = 0;
 }
 
+void DownloadScaledImageJob::abortRequests()
+{
+    DownloadFileJob::abortRequests();
+    appendRetryTimer.stop();
+    appendRetryHold.reset();
+    if (appendReply)
+    {
+        appendReply->disconnect(this);
+        appendReply->abort();
+    }
+}
+
 void DownloadScaledImageJob::downloadAppendix()
 {
     appendReply.reset(send(appendUrl));
@@ -72,30 +95,32 @@ void DownloadScaledImageJob::downloadAppendix()
 
 void DownloadScaledImageJob::appendixFinished()
 {
+    if (isFinished())
+        return;
+
     if (appendReply->error() == QNetworkReply::NoError)
     {
         process(appendReply->readAll());
         return;
     }
 
-    int status = appendReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if ((status == 0 || status == 408 || status == 429 || status >= 500) && appendRetries++ < 1)
+    // retried like the page, with retries of its own
+    qint64 delay = nextRetryDelay(appendReply.get(), appendRetries);
+    if (delay >= 0)
     {
+        appendRetries++;
+        qDebug() << "Retrying the page appendix in" << delay << "ms:" << appendUrl << appendReply->errorString();
         // no standby until then, it would stop the timer
-        auto hold = holdActivity();
+        appendRetryHold = holdActivity();
         // not right away: this runs in a signal of the reply that downloadAppendix() deletes
-        QTimer::singleShot(1000, this,
-                           [this, hold]()
-                           {
-                               if (!isFinished())
-                                   downloadAppendix();
-                           });
+        appendRetryTimer.start(int(delay));
         return;
     }
 
-    // Without an answer (no connection, a timeout) the whole page fails: saved without it, a later download
-    // wouldn't try again.
-    if (status == 0)
+    // Without a complete answer (no connection, a timeout, throttling) the whole page fails: saved without it, a
+    // later download wouldn't try again.
+    int status = appendReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (status < 400 || status == 408 || status == 429)
     {
         auto error = replyError(appendReply.get());
         error.message = "Couldn't download the rest of the page: " + appendReply->errorString();
@@ -103,7 +128,8 @@ void DownloadScaledImageJob::appendixFinished()
         return;
     }
 
-    // some of them are missing at the source, the page is still readable without it
+    // some of them are missing at the source (e.g. the permanent 503s of Mangakakalot's CDN), the page is still
+    // readable without it
     qDebug() << "Page appendix not loaded, using the page only:" << appendUrl << appendReply->errorString();
     process({});
 }
@@ -134,20 +160,24 @@ void DownloadScaledImageJob::processingDone(quint64 id, const QImage &image)
     emit imageReady();
 }
 
-void DownloadScaledImageJob::processingFinished(quint64 id, const QImage &image)
+void DownloadScaledImageJob::processingFinished(quint64 id, const QImage &image, bool saved)
 {
     if (id != processingId || isFinished())
         return;
 
-    if (!image.isNull())
-    {
-        if (!resultImage)
-            resultImage.reset(new QImage(image));
-        finishCompleted();
-    }
-    else
+    if (image.isNull())
     {
         finishFailed({Error::Failed, "Failed to load or process image.", 0});
-
+        return;
     }
+    // the image is fine, the storage isn't (e.g. full)
+    if (!saved)
+    {
+        finishFailed({Error::Storage, "Couldn't save the page (is the storage full?)", 0});
+        return;
+    }
+
+    if (!resultImage)
+        resultImage.reset(new QImage(image));
+    finishCompleted();
 }

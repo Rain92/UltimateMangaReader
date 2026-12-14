@@ -1,13 +1,13 @@
 #include "updateprogresstoken.h"
 
 UpdateProgressToken::UpdateProgressToken()
-    : QObject(), currentSourceName(), sourcesProgress(), canceled(false), resumeStates()
+    : QObject(), currentSourceId(), currentSourceName(), sourcesProgress(), canceled(false), resumeStates()
 {
 }
 
 void UpdateProgressToken::sendProgress(int p)
 {
-    sourcesProgress[currentSourceName] = p;
+    sourcesProgress[currentSourceId] = qMin(p, 99);
     emit updateProgress();
 }
 
@@ -23,5 +23,10 @@ void UpdateProgressToken::sendFinished(const QString& message)
 
 void UpdateProgressToken::clearResumeState()
 {
-    resumeStates.remove(currentSourceName);
+    resumeStates.remove(currentSourceId);
+}
+
+void UpdateProgressToken::clearResumeStates()
+{
+    resumeStates.clear();
 }

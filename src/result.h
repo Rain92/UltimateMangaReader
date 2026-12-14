@@ -24,6 +24,8 @@ struct Error
         NotFound,
         // a file couldn't be written or read
         Storage,
+        // the app is offline, the download wasn't tried (NetworkManager::isOffline())
+        Offline,
     };
 
     Code code = Failed;
@@ -32,6 +34,12 @@ struct Error
     int httpStatus = 0;
 
     bool isCancelled() const { return code == Cancelled; }
+    // The site says that what was asked for isn't there (not: it couldn't be asked, it had an error).
+    bool isGone() const { return code == NotFound || (code == Http && (httpStatus == 404 || httpStatus == 410)); }
+
+    static Error offline() { return {Offline, "Not available offline.", 0}; }
+    // The message for the user: one of being offline only says so (a source may have put it into its own).
+    QString userMessage() const { return code == Offline ? offline().message : message; }
 };
 
 // A value, or the error why there is none.

@@ -19,7 +19,8 @@ public:
     void serialize();
     // for display
     QString title;
-    // the identity of the manga (with sourceName): the url of its entry in the manga list of the source
+    // the identity of the manga (with sourceId): the url of its entry in the manga list of the source. It changes
+    // when the site moves the manga to another url (see MangaRepository::infoMoved()).
     QString url;
 
     QString author;
@@ -31,16 +32,21 @@ public:
     QString coverPath;
     QString coverUrl;
 
-    QString sourceName;
+    QString sourceId;
 
     bool updated;
 
     MangaChapterCollection chapters;
 
-    // After the chapters were merged.
-    void updateCompleted(const MangaChapterCollection::MergeResult &merge);
+    // After the chapters were merged. changed: whether the details or the chapters changed, updatedSignal is only
+    // emitted then.
+    void updateCompleted(const MangaChapterCollection::MergeResult &merge, bool changed);
 
     QString coverThumbnailPath() const;
+
+    // Moves the urls of the site to the current base of the source, e.g. after an update of the source (see
+    // SourceUrls). The chapters keep their pages.
+    void rebaseUrls();
 
     // The directory of the manga in the cache.
     QString directory() const;

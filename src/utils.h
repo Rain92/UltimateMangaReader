@@ -50,7 +50,6 @@ bool removeDir(const QString& path, const QString& ignore = "");
 qint64 getCacheSize();
 qint64 getFreeSpace();
 
-unsigned long long getTotalSystemMemory();
 // The memory that is free or only holds caches the kernel drops when it needs the memory.
 unsigned long long getFreeSystemMemory();
 bool enoughFreeSystemMemory();

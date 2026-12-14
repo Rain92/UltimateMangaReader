@@ -14,7 +14,7 @@ DownloadQueue::DownloadQueue(NetworkManager* networkManager, const QList<QString
       lastError(),
       cancelOnError(cancelOnError),
       networkManager(networkManager),
-      runningJobs(0),
+      running(),
       type(DownloadTypeString),
       parallelDownloads(parallelDownloads),
       jobDescriptorQueue(),
@@ -37,7 +37,7 @@ DownloadQueue::DownloadQueue(NetworkManager* networkManager, const QList<FileDow
       lastError(),
       cancelOnError(cancelOnError),
       networkManager(networkManager),
-      runningJobs(0),
+      running(),
       type(DownloadTypeScaledImage),
       parallelDownloads(parallelDownloads),
       jobDescriptorQueue(),
@@ -52,7 +52,7 @@ DownloadQueue::DownloadQueue(NetworkManager* networkManager, const QList<FileDow
 
 void DownloadQueue::start()
 {
-    while (!jobDescriptorQueue.empty() && runningJobs < parallelDownloads)
+    while (!jobDescriptorQueue.empty() && running.size() < parallelDownloads)
         startSingle();
 }
 
@@ -60,8 +60,6 @@ void DownloadQueue::startSingle()
 {
     if (jobDescriptorQueue.empty())
         return;
-
-    runningJobs++;
 
     auto descriptor = jobDescriptorQueue.dequeue();
 
@@ -78,24 +76,36 @@ void DownloadQueue::startSingle()
     else  // if (type == DownloadTypeScaledImage)
         job = networkManager->downloadAsScaledImage(descriptor.image, descriptor.path, descriptor.retries);
 
+    auto download = std::make_shared<RunningDownload>(RunningDownload{job, {}, {}});
+    running.append(download);
+
     // a job that is done already (e.g. the same file was downloaded before) still signals, that may have
     // happened before the connections
     if (job->isFinished())
     {
         QMetaObject::invokeMethod(
-            this, [this, job]() { downloadFinished(job, job->isCompleted); }, Qt::QueuedConnection);
+            this, [this, download]() { downloadFinished(download, download->job->isCompleted); },
+            Qt::QueuedConnection);
         return;
     }
 
-    QObject::connect(job.get(), &DownloadJobBase::completed, this, [this, job]() { downloadFinished(job, true); });
-    QObject::connect(job.get(), &DownloadJobBase::downloadError, this,
-                     [this, job]() { downloadFinished(job, false); });
+    download->completed = QObject::connect(job.get(), &DownloadJobBase::completed, this,
+                                           [this, download]() { downloadFinished(download, true); });
+    download->failed = QObject::connect(job.get(), &DownloadJobBase::downloadError, this,
+                                        [this, download]() { downloadFinished(download, false); });
 }
 
-void DownloadQueue::downloadFinished(QSharedPointer<DownloadJobBase> job, bool success)
+void DownloadQueue::downloadFinished(std::shared_ptr<RunningDownload> download, bool success)
 {
-    job->disconnect(this);
+    // released meanwhile (releaseRunning())
+    if (!running.removeOne(download))
+        return;
+    // Qt skips the connections that are removed while the signal is emitted: those of another download of the
+    // same job have to stay
+    QObject::disconnect(download->completed);
+    QObject::disconnect(download->failed);
 
+    const auto& job = download->job;
     auto fileJob = job.dynamicCast<DownloadFileJob>();
     QString path = fileJob ? fileJob->filepath : QString();
 
@@ -115,7 +125,7 @@ void DownloadQueue::downloadFinished(QSharedPointer<DownloadJobBase> job, bool s
         lastError = job->error;
         if (cancelOnError)
             clearQueue();
-        emit singleDownloadFailed(job->request.url, path, job->error.message);
+        emit singleDownloadFailed(job->request.url, path, job->error);
     }
 
     // counts as one error
@@ -129,10 +139,9 @@ void DownloadQueue::downloadFinished(QSharedPointer<DownloadJobBase> job, bool s
     }
 
     completed++;
-    runningJobs--;
     emit progress(completed, totalJobs, errors);
 
-    if (runningJobs == 0 && jobDescriptorQueue.isEmpty())
+    if (running.isEmpty() && jobDescriptorQueue.isEmpty())
         emit allCompleted();
     else
         start();
@@ -159,6 +168,18 @@ void DownloadQueue::clearQueue()
     int c = jobDescriptorQueue.count();
     jobDescriptorQueue.clear();
     totalJobs -= c;
+}
+
+void DownloadQueue::releaseRunning()
+{
+    for (const auto& download : std::as_const(running))
+    {
+        QObject::disconnect(download->completed);
+        QObject::disconnect(download->failed);
+    }
+    totalJobs -= int(running.size());
+    running.clear();
+    start();
 }
 
 void DownloadQueue::resetJobCount()

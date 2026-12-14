@@ -9,7 +9,8 @@ MangaChapter::MangaChapter(const QString &title, const QString &url)
 
 QDataStream &operator<<(QDataStream &str, const MangaPage &m)
 {
-    return str << m.link << m.image;
+    // the images are resolved in every session (MangaInfo::deserialize()), an empty one keeps the format
+    return str << m.link << ImageLink();
 }
 
 QDataStream &operator>>(QDataStream &str, MangaPage &m)

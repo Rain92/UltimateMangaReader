@@ -25,7 +25,9 @@ public:
 
 protected:
     bool event(QEvent *event) override;
+    void paintEvent(QPaintEvent *) override;
 
 private:
     Ui::ScreensaverDialog *ui;
+    QImage image;
 };

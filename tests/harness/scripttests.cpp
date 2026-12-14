@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QScopedValueRollback>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -16,6 +17,7 @@
 #include "sourceindex.h"
 #include "sourceregistry.h"
 #include "sourceupdater.h"
+#include "ultimatemangareadercore.h"
 #include "updateprogresstoken.h"
 
 // An engine with the libraries that ran code, null if that failed.
@@ -69,8 +71,11 @@ function positions()
     local before = rx:all(s, 1, e2)
     local euro = re.compile("€"):find(s)
     local emoji = re.compile("x"):find("😀x")
+    -- a BOM at the start is a character too
+    local bom = re.compile("b"):find("\u{feff}ab")
+    local bomText = re.compile("b"):find(re.text("\u{feff}ab"))
     return table.concat({f1, l1, f2, l2, e1, e2, #all, all[2].first, all[2].last, all[2][0], #before, euro, #s,
-                         emoji}, ",")
+                         emoji, bom, bomText}, ",")
 end
 
 function longPositions()
@@ -340,14 +345,23 @@ int scriptTests(const QString &server, const QString &sourcesDir)
     // --- the engine and the libraries
 
     {
-        // (a system locale with a decimal comma, if there is one)
-        setlocale(LC_NUMERIC, "de_DE.UTF-8");
+        // a system locale with a decimal comma, if there is one
+        bool commaLocale = false;
+        for (const char *name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8"})
+            if (setlocale(LC_NUMERIC, name) && localeconv()->decimal_point[0] == ',')
+            {
+                commaLocale = true;
+                break;
+            }
         auto engine = engineWith(engineCode);
         check("the engine runs code", engine != nullptr);
         if (!engine)
             return failures + 1;
         auto numbers = callText(*engine, "numbers");
-        check("numbers are written with a dot, whatever the locale", numbers && *numbers == "2.5 0.25 3.0");
+        if (commaLocale)
+            check("numbers are written with a dot, whatever the locale", numbers && *numbers == "2.5 0.25 3.0");
+        else
+            out << "SKIP numbers (no decimal-comma locale)\n";
         show(numbers);
 
         auto sandbox = callText(*engine, "sandbox");
@@ -356,7 +370,7 @@ int scriptTests(const QString &server, const QString &sourcesDir)
 
         auto positions = callText(*engine, "positions");
         check("regex positions are those of the UTF-8 bytes",
-              positions && *positions == "8,10,19,21,8,19,2,19,21,abc,1,23,25,5");
+              positions && *positions == "8,10,19,21,8,19,2,19,21,abc,1,23,25,5,5,5");
         show(positions);
 
         auto longPositions = callText(*engine, "longPositions");
@@ -531,12 +545,13 @@ int scriptTests(const QString &server, const QString &sourcesDir)
     }
     {
         UpdateProgressToken token;
+        token.currentSourceId = source->id;
         token.currentSourceName = source->name;
         auto first = source->fetchMangaList(&token, {}).wait();
         check("a failed list update fails", first.status == MangaListUpdate::Failed &&
                                                 first.error.code == Error::Network &&
                                                 first.error.message == "first attempt");
-        check("the progress of the update", token.sourcesProgress.value(source->name) == 50);
+        check("the progress of the update", token.sourcesProgress.value(source->id) == 50);
 
         auto second = source->fetchMangaList(&token, {}).wait();
         check("a retry gets the state of the failed update",
@@ -548,6 +563,13 @@ int scriptTests(const QString &server, const QString &sourcesDir)
         auto third = source->fetchMangaList(&token, {}).wait();
         check("clearState() starts over", third.status == MangaListUpdate::Failed &&
                                               third.error.message == "first attempt");
+
+        // e.g. an updated script: the state of the failed update is one of the other script
+        auto replacement = LuaSource::load(&nm, dir.path(), "script", {}, {96 * 1024 * 1024, 300});
+        auto replaced = replacement ? (*replacement)->fetchMangaList(&token, {}).wait() : third;
+        check("a retry with a source that replaced it starts over",
+              replacement && replaced.status == MangaListUpdate::Failed &&
+                  replaced.error.message == "first attempt");
 
         token.canceled = true;
         auto cancelled = source->fetchMangaList(&token, {}).wait();
@@ -623,6 +645,25 @@ list:
                                             .arg(server)
                                             .toUtf8(),
                     stubs);
+        // pages that are not found after the last one, and a list without its first page
+        auto pagedList = [&](const QString &id, const QString &url)
+        {
+            writeSource(path, id, QString("name: %1\nbaseUrl: %2\nlist:\n  url: %3\n  pageSize: 1\n  mangas:\n"
+                                          "    each: '<b><a href=\"(?<url>[^\"]*)\">(?<title>[^<]*)</a>'\n")
+                                      .arg(id, server, url)
+                                      .toUtf8(),
+                        stubs);
+            auto source = LuaSource::load(&nm, path, id, {"common.lua"});
+            UpdateProgressToken token;
+            token.currentSourceId = id;
+            return source ? (*source)->fetchMangaList(&token, {}).wait() : MangaListUpdate();
+        };
+        writeSource(path, "waits", QString("name: Waits\nbaseUrl: %1\n").arg(server).toUtf8(), stubs + R"lua(
+function fetchMangaList(update)
+    common.wait(http.start(source.baseUrl .. "/delay/3"), update)
+    return {titles = {"late"}, urls = {"/late"}}
+end
+)lua");
 
         // the helpers of common.lua, checked when the script is loaded
         writeSource(path, "helpers", "name: Helpers\nbaseUrl: x", stubs + R"lua(
@@ -633,7 +674,8 @@ function fetchMangaList(update)
         update.progress(50)
     end
     update.progress(100)
-    return {titles = {update.knownTitle("/a") or "none", update.knownTitle("/c") or "none"}, urls = {"/a", "/c"}}
+    return {titles = {update.knownTitle("/a") or "none", update.knownTitle("/c") or "none",
+                      update.knownTitle(source.baseUrl .. "/a") or "none"}, urls = {"/a", "/c", "/d"}}
 end
 -- the sizes of images of the server (base: its url), as the url of a page
 function fetchPageList(base)
@@ -651,6 +693,8 @@ local packed = [=[eval(function(p,a,c,k,e,d){e=function(c){return c};return p}('
 local unpacked = common.unpackJs(packed)
 assert(unpacked == "var pix='//a.b/c.jpg';x 01 3", "unpackJs: " .. tostring(unpacked))
 assert(common.unpackJs("var a = 1") == nil, "unpackJs of a script that isn't packed")
+local escaped = "}('0 1=\\'a\\\\nb\\';\\n2\\x3d\\u00e9',3,3,'var|x|y'.split('|'),0,{}))"
+assert(common.unpackJs(escaped) == "var x='a\\nb';\ny=\u{e9}", "unpackJs: " .. tostring(common.unpackJs(escaped)))
 assert(common.title("A  <B> &amp; C ") == "A <B> & C", "title: " .. common.title("A  <B> &amp; C "))
 assert(common.title(" A\tB ") == "A B", "title without html")
 
@@ -736,12 +780,15 @@ end
             current.urls = {"/a"};
             current.size = 1;
             UpdateProgressToken token;
-            token.currentSourceName = "Helpers";
+            token.currentSourceId = (*helpers)->id;
+            token.currentSourceName = (*helpers)->name;
             int progressMeanwhile = -1;
-            QTimer::singleShot(0, [&] { progressMeanwhile = token.sourcesProgress.value("Helpers", -1); });
+            QObject scope;
+            QTimer::singleShot(0, &scope,
+                               [&] { progressMeanwhile = token.sourcesProgress.value((*helpers)->id, -1); });
             auto update = (*helpers)->fetchMangaList(&token, current).wait();
-            check("a list update knows the titles of the last list",
-                  update.list.titles == QStringList({"Known", "none"}));
+            check("a list update knows the titles of the last list (also by their absolute urls)",
+                  update.list.titles == QStringList({"Known", "none", "Known"}));
             check("the progress of a long loop lets the event loop go on", progressMeanwhile == 50);
             auto sizes = (*helpers)->fetchPageList(server).wait();
             check("the sizes of images from the starts of their files (none for a missing one)",
@@ -765,6 +812,7 @@ end
 
         {
             UpdateProgressToken token;
+            token.currentSourceId = siteSource->id;
             token.currentSourceName = siteSource->name;
             auto update = siteSource->fetchMangaList(&token, {}).wait();
             QStringList ranked(update.list.size);
@@ -777,9 +825,31 @@ end
             out << "  " << update.error.message << " " << update.list.titles.join(",") << "\n";
         }
         {
+            auto update = pagedList("ended", "/site/popular/{page}");
+            check("a paged list whose pages after the last one are not found",
+                  update.status == MangaListUpdate::Complete &&
+                      update.list.titles == QStringList({"Manga 3", "Manga 5"}));
+            out << "  " << update.error.message << " " << update.list.titles.join(",") << "\n";
+            auto missing = pagedList("missing", "/site/none/{page}");
+            check("but a first page that is not found fails",
+                  missing.status == MangaListUpdate::Failed && missing.error.httpStatus == 404);
+        }
+        {
+            auto waits = LuaSource::load(&nm, path, "waits", {"common.lua"});
+            UpdateProgressToken token;
+            token.currentSourceId = "waits";
+            QObject scope;
+            QTimer::singleShot(200, &scope, [&token] { token.canceled = true; });
+            QElapsedTimer timer;
+            timer.start();
+            auto update = waits ? (*waits)->fetchMangaList(&token, {}).wait() : MangaListUpdate();
+            check("common.wait: a cancel ends the wait for a download of a list update",
+                  update.error.code == Error::Cancelled && timer.elapsed() < 1500);
+        }
+        {
             auto single = LuaSource::load(&nm, path, "single", {"common.lua"});
             UpdateProgressToken token;
-            token.currentSourceName = "Single";
+            token.currentSourceId = "single";
             auto update = single ? (*single)->fetchMangaList(&token, {}).wait() : MangaListUpdate();
             check("a list on one page (cut off once), the popular pages first, each manga once",
                   update.status == MangaListUpdate::Complete &&
@@ -793,9 +863,9 @@ end
             for (const auto &chapter : info.value_or(MangaDetails()).chapters)
                 chapters.append(chapter.chapterTitle + " " + chapter.chapterUrl.mid(server.size()));
             check("the fields of the info: names without placeholders, genres, removed parts and kept lines, the "
-                  "cover url",
+                  "cover url (//host with the scheme of the page)",
                   info && info->author == "A & B" && info->genres == "Action, Drama" &&
-                      info->summary == "Text more\nSecond line" && info->coverUrl == "https://example.com/cover.jpg");
+                      info->summary == "Text more\nSecond line" && info->coverUrl == "http://example.com/cover.jpg");
             check("the chapters: oldest first, each once, the hook's titles, resolved urls",
                   chapters == QStringList({"Ch 1 /site/ch/1", "Ch 2 /site/ch/2", "Ch 3: Finale /site/ch/3"}));
             out << "  " << (info ? info->author + " | " + info->summary + " | " + chapters.join(", ")
@@ -915,11 +985,19 @@ end
               dir == installed && installedVersions(installed) == v("alpha M.0, gamma M.0") &&
                   QFile::exists(installed + "/bundled.yaml"));
 
+        // the ids of the removed sources
+        auto removedIds = [](const SourceUpdater::Changes &changes)
+        {
+            QStringList ids;
+            for (const auto &entry : changes.removed)
+                ids.append(entry.id);
+            return ids;
+        };
         writeSet(repo, {{"alpha", "M.1", functions + " -- v2"}, {"beta", "M.0", functions}});
         auto changes = updater.check(repoUrl).wait();
         check("the changes of the repository",
               changes && changes->updated == QStringList{"Alpha"} && changes->added == QStringList{"Beta"} &&
-                  changes->removed == QStringList{"Gamma"} &&
+                  removedIds(*changes) == QStringList{"gamma"} &&
                   changes->summary() == "Alpha updated, Beta new, Gamma removed");
         if (!changes)
             out << "  " << changes.error().message << "\n";
@@ -967,6 +1045,26 @@ end
         check("the repository's sources of another major version aren't installed, and they aren't removed",
               otherMajor && otherMajor->isEmpty());
 
+        // an entry with a file that isn't in the repository
+        auto before = installedVersions(installed);
+        writeSet(repo, {{"alpha", "M.3", functions + " -- v5"},
+                        {"beta", "M.11", functions},
+                        {"delta", "M.0", functions}});
+        QFile::remove(repo + "/beta.lua");
+        auto withMissing = updater.check(repoUrl).wait();
+        auto missing = updater.install(withMissing.value_or(SourceUpdater::Changes())).wait();
+        check("an update with a file that isn't there isn't installed",
+              withMissing && withMissing->updated == QStringList({"Alpha", "Beta"}) && !missing &&
+                  missing.error().message.startsWith("Couldn't download beta.lua") &&
+                  installedVersions(installed) == before &&
+                  readText(installed + "/alpha.lua").endsWith("v3") && !QDir(installed + ".download").exists());
+
+        // an install that was interrupted between moving the installed sources aside and the new ones in
+        QDir().rename(installed, installed + ".old");
+        check("then the next start takes the installed sources back",
+              updater.installBundled() == installed && installedVersions(installed) == before &&
+                  !QDir(installed + ".old").exists());
+
         // an update of the app to a new major version: from M-1.x to this app's M.x
         auto oldInstalled = base + "/old/sources", newBundled = base + "/newbundled";
         writeSet(oldInstalled, {{"alpha", "M-1.5", functions + " -- v0"}, {"beta", "M-1.3", functions}});
@@ -991,6 +1089,110 @@ end
 
         auto failed = updater.check(QUrl::fromLocalFile(base + "/none").toString()).wait();
         check("a repository that isn't there", !failed);
+
+        // a library that is new in the bundle, before the one it had
+        auto orderBundled = base + "/orderbundled", orderInstalled = base + "/order/sources";
+        writeSet(orderBundled, {{"alpha", "M.0", functions}});
+        SourceUpdater orderApp(&nm, orderBundled, orderInstalled);
+        orderApp.installBundled();
+        auto withBase = SourceIndex::read(orderBundled).value_or(SourceIndex());
+        withBase.libraries.prepend({"base", {}, {LuaSource::majorVersion, 0}, {"base.lua"}});
+        writeFile(orderBundled + "/base.lua", "base = true");
+        writeFile(orderBundled + "/index.yaml", withBase.toYaml());
+        orderApp.installBundled();
+        QStringList libraries;
+        for (const auto &library : SourceIndex::read(orderInstalled).value_or(SourceIndex()).libraries)
+            libraries.append(library.id);
+        check("the libraries that are new in the bundle run where the bundle has them",
+              libraries == QStringList({"base", "common"}));
+
+        // a source that keeps its id, but not its name
+        auto renameRepo = base + "/renamerepo";
+        writeSet(renameRepo, {{"alpha", "M.1", functions}});
+        auto renamedIndex = SourceIndex::read(renameRepo).value_or(SourceIndex());
+        for (auto &entry : renamedIndex.sources)
+            entry.name = "Renamed";
+        writeFile(renameRepo + "/index.yaml", renamedIndex.toYaml());
+        writeFile(renameRepo + "/alpha.yaml", "name: Renamed\nbaseUrl: x\n");
+        auto renaming = orderApp.check(QUrl::fromLocalFile(renameRepo).toString()).wait();
+        auto renamed = orderApp.install(renaming.value_or(SourceUpdater::Changes())).wait();
+        check("a renamed source is updated, it isn't removed: it keeps its id",
+              renaming && renaming->updated == QStringList{"Renamed"} && renaming->removed.isEmpty() && renamed &&
+                  renamed->size() == 1 && renamed->first()->id == "alpha" && renamed->first()->name == "Renamed");
+
+        // the update through the core: a removed source loses its favorites, its manga list and its cache,
+        // unless its favorites are kept and it has some
+        {
+            auto coreBundled = base + "/corebundled", coreRepo = base + "/corerepo";
+            auto coreRepoUrl = QUrl::fromLocalFile(coreRepo).toString();
+            writeSet(coreBundled, {{"alpha", "M.0", functions},
+                                   {"beta", "M.0", functions},
+                                   {"gamma", "M.0", functions},
+                                   {"delta", "M.0", functions}});
+            QScopedValueRollback bundledDir(CONF.sourcesDir, coreBundled);
+            UltimateMangaReaderCore core;
+            auto loadedIds = core.sources->ids();
+            // a manga list and a cached manga of each source, a favorite of each but gamma
+            for (const auto &id : loadedIds)
+            {
+                auto mangaUrl = "https://" + id + ".example/manga";
+                auto info = core.repository->cachedInfo(id, mangaUrl, "Title");
+                if (id != "gamma")
+                    core.favoritesManager->toggleFavorite(info);
+                core.mangaLists.list(id).append("Title", "/manga");
+                core.mangaLists.save(id);
+                QDir().mkpath(CONF.mangainfodir(id, mangaUrl));
+            }
+            auto userData = [&](const QString &id)
+            {
+                return QString("%1 favorites%2%3")
+                    .arg(core.favoritesManager->countOf(id))
+                    .arg(QFile::exists(CONF.mangaListDir + id + "_mangalist.dat") ? ", list" : "")
+                    .arg(QDir(CONF.mangasourcedir(id)).exists() ? ", cache" : "");
+            };
+
+            writeSet(coreRepo, {{"alpha", "M.0", functions}, {"delta", "M.0", functions}});
+            auto dropped = core.sourceUpdater->check(coreRepoUrl).wait();
+            auto keeping = core.updateSources(dropped.value_or(SourceUpdater::Changes()), true).wait();
+            check("removed sources, favorites kept: the ones with favorites keep them, their list and cache",
+                  loadedIds == QStringList({"alpha", "beta", "gamma", "delta"}) && dropped &&
+                      removedIds(*dropped) == QStringList({"beta", "gamma"}) && keeping &&
+                      core.sources->ids() == QStringList({"alpha", "delta"}) &&
+                      userData("beta") == "1 favorites, list, cache");
+            check("the ones without favorites lose their list and cache",
+                  userData("gamma") == "0 favorites" && !core.mangaLists.isLoaded("gamma"));
+            auto favoriteOf = [&](const QString &id)
+            {
+                for (int i = 0; i < core.favoritesManager->count(); i++)
+                    if (core.favoritesManager->favorite(i).sourceId == id)
+                        return i;
+                return -1;
+            };
+            check("  a kept favorite shows the id of its source, which isn't there to give its name",
+                  core.favoritesManager->sourceName(favoriteOf("beta")) == "beta" &&
+                      core.favoritesManager->sourceName(favoriteOf("alpha")) == "Alpha");
+
+            writeSet(coreRepo, {{"alpha", "M.0", functions}});
+            auto droppedAgain = core.sourceUpdater->check(coreRepoUrl).wait();
+            auto removing = core.updateSources(droppedAgain.value_or(SourceUpdater::Changes()), false).wait();
+            check("a removed source whose favorites aren't kept loses them, its list and its cache",
+                  droppedAgain && removedIds(*droppedAgain) == QStringList{"delta"} && removing &&
+                      userData("delta") == "0 favorites" && userData("beta") == "1 favorites, list, cache" &&
+                      userData("alpha") == "1 favorites, list, cache");
+
+            // the user's data is kept by the id: a renamed source keeps it
+            writeSet(coreRepo, {{"alpha", "M.1", functions}});
+            auto coreRenamed = SourceIndex::read(coreRepo).value_or(SourceIndex());
+            coreRenamed.sources[0].name = "Renamed";
+            writeFile(coreRepo + "/index.yaml", coreRenamed.toYaml());
+            writeFile(coreRepo + "/alpha.yaml", "name: Renamed\nbaseUrl: x\n");
+            auto renamingCore = core.sourceUpdater->check(coreRepoUrl).wait();
+            auto renamedCore = core.updateSources(renamingCore.value_or(SourceUpdater::Changes()), false).wait();
+            check("a renamed source keeps its favorites, its list and its cache, and its favorites show the new name",
+                  renamingCore && renamingCore->removed.isEmpty() && renamedCore &&
+                      core.sources->name("alpha") == "Renamed" && userData("alpha") == "1 favorites, list, cache" &&
+                      core.favoritesManager->sourceName(favoriteOf("alpha")) == "Renamed");
+        }
     }
 
     // --- loading
@@ -1010,6 +1212,8 @@ end
         writeFile(path + "/other.png", "not a png");
         writeFile(path + "/lib.lua", "library = 'loaded'");
         writeSource(path, "uses", "name: Uses\nbaseUrl: x", functions + " assert(library == 'loaded')");
+        writeSource(path, "misnamed", "name: Named Otherwise\nbaseUrl: x", functions);
+        writeSource(path, "twin", "name: Other\nbaseUrl: x", functions);
 
         auto unnamed = LuaSource::load(&nm, path, "unnamed");
         check("a source needs a name and a base url",
@@ -1038,13 +1242,16 @@ end
         check("the libraries run before the script", uses.has_value());
 
         SourceIndex index;
-        for (const auto &id : {"broken", "mangatown", "future", "other", "uses"})
-            index.sources.append({id, id, {QString(id) == "future" ? LuaSource::majorVersion + 1 : LuaSource::majorVersion, 0},
+        for (const auto &[id, name] : {std::pair{"broken", "Broken"}, std::pair{"mangatown", "MangaTown"},
+                                       std::pair{"future", "Future"}, std::pair{"other", "Other"},
+                                       std::pair{"misnamed", "Misnamed"}, std::pair{"twin", "Other"},
+                                       std::pair{"uses", "Uses"}})
+            index.sources.append({id, name, {QString(id) == "future" ? LuaSource::majorVersion + 1 : LuaSource::majorVersion, 0},
                                   {id + QString(".yaml")}});
         index.libraries.append({"lib", {}, {LuaSource::majorVersion, 0}, {"lib.lua"}});
         writeFile(path + "/index.yaml", index.toYaml());
         auto reread = SourceIndex::read(path);
-        check("the index is read back", reread && reread->sources.size() == 5 && reread->libraries.size() == 1 &&
+        check("the index is read back", reread && reread->sources.size() == 7 && reread->libraries.size() == 1 &&
                                             reread->sources[2].version.major == LuaSource::majorVersion + 1 &&
                                             reread->libraries[0].files.contains("lib.lua"));
         auto parsed = [](const char *yaml) { return SourceIndex::parse(yaml, "index.yaml").has_value(); };
@@ -1066,18 +1273,23 @@ end
         QStringList errors;
         SourceRegistry registry(&settings, SourceRegistry::loadDirectory(&nm, path, &errors));
         check("the sources are the ones of the directory, in the order of the index",
-              registry.names() == QStringList({"MangaTown", "Other", "Uses"}) &&
-                  dynamic_cast<LuaSource *>(registry.source("MangaTown").get()) != nullptr);
+              registry.ids() == QStringList({"mangatown", "other", "uses"}) &&
+                  dynamic_cast<LuaSource *>(registry.source("mangatown").get()) != nullptr &&
+                  registry.name("mangatown") == "MangaTown");
         check("the ones that can't be loaded or are for another version of the app are left out",
-              errors.size() == 1 && !registry.names().contains("Broken") && !registry.names().contains("Future"));
-        check("the logo of a source is its png", registry.source("Other")->iconPath == path + "/other.png");
+              errors.size() == 3 && !registry.ids().contains("broken") && !registry.ids().contains("future"));
+        check("so are the ones named otherwise than in the index or like another one",
+              errors.filter("Misnamed is named Named Otherwise").size() == 1 &&
+                  errors.filter("two sources named Other").size() == 1 &&
+                  !registry.ids().contains("misnamed") && !registry.ids().contains("twin"));
+        check("the logo of a source is its png", registry.source("other")->iconPath == path + "/other.png");
 
         int changes = 0;
         QObject::connect(&registry, &SourceRegistry::sourcesChanged, [&changes]() { changes++; });
-        registry.setCurrent("Other");
+        registry.setCurrent("other");
         registry.setSources(SourceRegistry::loadDirectory(&nm, path));
-        check("the sources can be replaced", changes == 1 && registry.names() == QStringList({"MangaTown", "Other", "Uses"}) &&
-                                                 registry.current() == "Other");
+        check("the sources can be replaced", changes == 1 && registry.ids() == QStringList({"mangatown", "other", "uses"}) &&
+                                                 registry.current() == "other");
         registry.setSources({});
         check("the current source goes when it isn't there anymore", registry.current().isEmpty());
     }

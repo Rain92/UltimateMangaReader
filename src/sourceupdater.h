@@ -25,8 +25,10 @@ public:
         QString repositoryUrl;
         // the index to install
         SourceIndex index;
-        // the names of the sources
-        QStringList added, updated, removed;
+        // the names of the sources (a renamed source is updated: it keeps its id)
+        QStringList added, updated;
+        // the entries of the installed index that the repository doesn't have anymore (their ids: the user's data)
+        QList<SourceIndex::Entry> removed;
         // the ids of the entries whose files are downloaded (also libraries)
         QStringList downloads;
         int removedLibraries = 0;
@@ -44,8 +46,9 @@ public:
     QString installBundled();
 
     // Compares the index of the repository with the installed one. repositoryUrl: the directory of its index.yaml.
-    Task<Result<Changes>> check(const QString &repositoryUrl);
-    // Downloads the files of the changed entries and installs the index with them. Returns the loaded sources.
+    Task<Result<Changes>> check(QString repositoryUrl);
+    // Downloads the files of the changed entries and installs the index with them, if all of its sources load.
+    // Returns them, loaded.
     Task<Result<QList<QSharedPointer<MangaSourceBase>>>> install(Changes changes);
 
     QString installedDirectory() const { return installedDir; }
@@ -55,9 +58,10 @@ private:
     QString bundledDir;
     QString installedDir;
 
-    // Writes index with its files into the installed directory, through a new directory that replaces it.
+    // Writes index with its files into the installed directory, through a new directory that replaces it if all
+    // of its sources load there. Returns them, loaded (their files are in the installed directory then).
     // entryDirs: the directory of the files of an entry (by id), the installed directory for the others.
     // extraFiles: name → content (e.g. the bundled index it came from).
-    Result<> writeInstalled(const SourceIndex &index, const QHash<QString, QString> &entryDirs,
+    Result<QList<QSharedPointer<MangaSourceBase>>> writeInstalled(const SourceIndex &index, const QHash<QString, QString> &entryDirs,
                             const QMap<QString, QByteArray> &extraFiles);
 };

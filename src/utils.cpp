@@ -1,22 +1,25 @@
 #include "utils.h"
 
-#include <unistd.h>
-
-#ifdef __ARM_NEON__
-#include <arm_neon.h>
-#endif
-
 #ifdef Q_OS_LINUX
 #include <sched.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
+#include <limits>
+
+#include "simdkernels.h"
 #include "staticsettings.h"
 
 QString urlHash(const QString& url, int length)
 {
-    return QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1).toHex().left(length);
+    // QCryptographicHash::hash() sets up the algorithm every time, which takes ms on the device (its Qt hashes
+    // with OpenSSL)
+    static thread_local QCryptographicHash sha1(QCryptographicHash::Sha1);
+    sha1.reset();
+    sha1.addData(url.toUtf8());
+    return QString::fromLatin1(sha1.resultView().toByteArray().toHex().left(length));
 }
 
 PageTurnDirection conditionalReverse(PageTurnDirection dir, bool condition)
@@ -87,13 +90,6 @@ qint64 getFreeSpace()
     return space;
 }
 
-unsigned long long getTotalSystemMemory()
-{
-    long pages = sysconf(_SC_PHYS_PAGES);
-    long page_size = sysconf(_SC_PAGE_SIZE);
-    return pages * page_size;
-}
-
 unsigned long long getFreeSystemMemory()
 {
 #ifdef Q_OS_LINUX
@@ -116,11 +112,14 @@ unsigned long long getFreeSystemMemory()
             return qMax<qint64>(0, values["MemFree"] + values["Buffers"] + values["Cached"] - values["Shmem"]) *
                    1024;
     }
-#endif
 
     long pages = sysconf(_SC_AVPHYS_PAGES);
     long page_size = sysconf(_SC_PAGE_SIZE);
     return pages * page_size;
+#else
+    // not known elsewhere (desktops), they have enough
+    return std::numeric_limits<unsigned long long>::max();
+#endif
 }
 
 bool enoughFreeSystemMemory()
@@ -147,66 +146,10 @@ void setIdleThreadPriority(bool idle)
 #endif
 }
 
-#ifdef __ARM_NEON__
-static void decryptXorInplace_NEON(QByteArray& data, const QByteArray& key)
-{
-    const int keyLength = key.length();
-
-    // The key repeated until any 16 byte window starting inside the first period is valid,
-    // so every iteration processes 16 bytes regardless of the key length.
-    QByteArray keyStream;
-    keyStream.reserve(keyLength + 16 + keyLength);
-    while (keyStream.length() < keyLength + 16)
-        keyStream.append(key);
-
-    uint8_t* datap = (uint8_t*)data.data();
-    const uint8_t* keyp = (const uint8_t*)keyStream.constData();
-    const qsizetype length = data.length();
-
-    qsizetype doff = 0;
-    int koff = 0;
-    for (; doff + 16 <= length; doff += 16)
-    {
-        uint8x16_t vkey = vld1q_u8(keyp + koff);
-        uint8x16_t vdata = vld1q_u8(datap + doff);
-        vst1q_u8(datap + doff, veorq_u8(vdata, vkey));
-
-        koff += 16;
-        if (koff >= keyLength)
-        {
-            koff -= keyLength;
-            if (koff >= keyLength)  // keys shorter than 16 bytes
-                koff %= keyLength;
-        }
-    }
-
-    for (; doff < length; doff++)
-    {
-        datap[doff] ^= keyp[koff];
-        if (++koff == keyLength)
-            koff = 0;
-    }
-}
-#endif
-
 void decryptXorInplace(QByteArray& data, const QByteArray& key)
 {
     if (key.isEmpty() || data.isEmpty())
         return;
 
-#ifdef __ARM_NEON__
-    decryptXorInplace_NEON(data, key);
-#else
-    char* datap = data.data();
-    const char* keyp = key.constData();
-    const qsizetype length = data.length();
-    const qsizetype keyLength = key.length();
-
-    for (qsizetype i = 0, p = 0; i < length; i++)
-    {
-        datap[i] ^= keyp[p];
-        if (++p == keyLength)
-            p = 0;
-    }
-#endif
+    xorWithKey((uint8_t*)data.data(), data.size(), (const uint8_t*)key.constData(), key.size());
 }

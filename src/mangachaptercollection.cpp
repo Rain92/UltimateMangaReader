@@ -1,5 +1,7 @@
 #include "mangachaptercollection.h"
 
+#include "sourceurls.h"
+
 MangaChapterCollection::MangaChapterCollection() {}
 
 MangaChapterCollection::MergeResult MangaChapterCollection::mergeChapters(const MangaChapterCollection &newChapters)
@@ -46,10 +48,14 @@ MangaChapterCollection::MergeResult MangaChapterCollection::mergeChapters(const 
     return result;
 }
 
-int MangaChapterCollection::findChapter(const QString &url) const
+int MangaChapterCollection::findChapter(const QString &sourceId, const QString &url) const
 {
     for (int i = 0; i < this->count(); i++)
         if ((*this)[i].chapterUrl == url)
+            return i;
+
+    for (int i = 0; i < this->count(); i++)
+        if (SourceUrls::same(sourceId, (*this)[i].chapterUrl, url))
             return i;
 
     return -1;

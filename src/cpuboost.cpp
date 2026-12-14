@@ -15,6 +15,14 @@ CpuBoost::CpuBoost(QObject *parent) : QObject(parent), timer()
 {
     timer.setSingleShot(true);
     connect(&timer, &QTimer::timeout, this, []() { Device::get().setCpuBoost(false); });
+    // the timer of the tap that quit doesn't run anymore, the teardown (e.g. the wait for a WiFi connect) would be
+    // boosted
+    connect(qApp, &QCoreApplication::aboutToQuit, this,
+            [this]()
+            {
+                timer.stop();
+                Device::get().setCpuBoost(false);
+            });
 
     qApp->installEventFilter(this);
 }

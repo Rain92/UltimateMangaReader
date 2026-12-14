@@ -1,14 +1,21 @@
 #include "sourceregistry.h"
 
 #include <QDir>
+#include <algorithm>
 
 #include "luasource.h"
 #include "sourceindex.h"
+#include "sourceurls.h"
 
 SourceRegistry::SourceRegistry(Settings *settings, QList<QSharedPointer<MangaSourceBase>> sources,
                                QObject *parent)
-    : QObject(parent), settings(settings), sources(std::move(sources)), currentName()
+    : QObject(parent), settings(settings), sources(std::move(sources)), currentId()
 {
+    for (const auto &source : std::as_const(this->sources))
+    {
+        SourceUrls::setBase(source->id, source->baseUrl);
+        source->addCookies();
+    }
 }
 
 QList<QSharedPointer<MangaSourceBase>> SourceRegistry::loadDirectory(NetworkManager *networkManager,
@@ -58,6 +65,19 @@ QList<QSharedPointer<MangaSourceBase>> SourceRegistry::loadDirectory(NetworkMana
             report(QString("Couldn't load the source %1: %2").arg(entry.name, loaded.error().message));
             continue;
         }
+        // the updates name the sources by the index (e.g. the removed ones), the app by their definitions
+        if ((*loaded)->name != entry.name)
+        {
+            report(
+                QString("The source %1 is named %2 in %3.yaml.").arg(entry.name, (*loaded)->name, entry.id));
+            continue;
+        }
+        auto named = [&entry](const QSharedPointer<MangaSourceBase> &s) { return s->name == entry.name; };
+        if (std::any_of(sources.cbegin(), sources.cend(), named))
+        {
+            report(QString("There are two sources named %1.").arg(entry.name));
+            continue;
+        }
         sources.append(*loaded);
     }
     return sources;
@@ -66,57 +86,68 @@ QList<QSharedPointer<MangaSourceBase>> SourceRegistry::loadDirectory(NetworkMana
 void SourceRegistry::setSources(QList<QSharedPointer<MangaSourceBase>> newSources)
 {
     sources = std::move(newSources);
+    for (const auto &source : std::as_const(sources))
+    {
+        SourceUrls::setBase(source->id, source->baseUrl);
+        source->addCookies();
+    }
     emit sourcesChanged();
-    if (!currentName.isEmpty() && !source(currentName))
+    if (!currentId.isEmpty() && !source(currentId))
         setCurrent({});
 }
 
-QStringList SourceRegistry::names() const
+QStringList SourceRegistry::ids() const
 {
-    QStringList names;
+    QStringList ids;
     for (const auto &source : sources)
-        names.append(source->name);
-    return names;
+        ids.append(source->id);
+    return ids;
 }
 
-QSharedPointer<MangaSourceBase> SourceRegistry::source(const QString &name) const
+QSharedPointer<MangaSourceBase> SourceRegistry::source(const QString &id) const
 {
     for (const auto &source : sources)
-        if (source->name == name)
+        if (source->id == id)
             return source;
     return {};
 }
 
-bool SourceRegistry::isEnabled(const QString &name) const
+QString SourceRegistry::name(const QString &id) const
 {
-    return settings->enabledMangaSources.value(name, true) && source(name);
+    auto source = this->source(id);
+    return source ? source->name : id;
 }
 
-QStringList SourceRegistry::enabledNames() const
+bool SourceRegistry::isEnabled(const QString &id) const
 {
-    QStringList names;
+    return settings->enabledMangaSources.value(id, true) && source(id);
+}
+
+QStringList SourceRegistry::enabledIds() const
+{
+    QStringList ids;
     for (const auto &source : sources)
-        if (settings->enabledMangaSources.value(source->name, true))
-            names.append(source->name);
-    return names;
+        if (settings->enabledMangaSources.value(source->id, true))
+            ids.append(source->id);
+    return ids;
 }
 
-void SourceRegistry::setEnabled(const QString &name, bool enabled)
+void SourceRegistry::setEnabled(const QString &id, bool enabled)
 {
-    if (isEnabled(name) == enabled)
+    if (isEnabled(id) == enabled)
         return;
 
-    settings->enabledMangaSources[name] = enabled;
+    settings->enabledMangaSources[id] = enabled;
     settings->scheduleSerialize();
     emit sourcesChanged();
 
     // the list of a source that was disabled isn't shown anymore
-    if (!enabled && currentName == name)
+    if (!enabled && currentId == id)
         setCurrent({});
 }
 
-void SourceRegistry::setCurrent(const QString &name)
+void SourceRegistry::setCurrent(const QString &id)
 {
-    currentName = name;
-    emit currentChanged(name);
+    currentId = id;
+    emit currentChanged(id);
 }

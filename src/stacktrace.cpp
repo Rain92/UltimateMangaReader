@@ -1,5 +1,8 @@
 #include "stacktrace.h"
 
+// glibc and the BSDs (macOS), elsewhere there are no backtraces
+#if __has_include(<execinfo.h>)
+
 #include <execinfo.h>
 #include <signal.h>
 #include <string.h>
@@ -73,3 +76,14 @@ bool registerBacktraceHandlers()
 
     return result;
 }
+
+#else
+
+void setCrashCleanup(void (*)()) {}
+
+bool registerBacktraceHandlers()
+{
+    return false;
+}
+
+#endif

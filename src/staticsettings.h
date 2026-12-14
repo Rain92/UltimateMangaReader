@@ -1,13 +1,16 @@
 #pragma once
 
+#include "sourceurls.h"
 #include "utils.h"
 
-// dirstructure (the mangas and their chapters are identified by their urls):
+// dirstructure (the mangas and their chapters are identified by their urls, relative to the base of the
+// source: see SourceUrls; the sources by their ids). A manga that its site moved to another url gets the
+// directory of that url, with its files (see MangaRepository::infoMoved()):
 //   /cache/ -> favorites.dat settings.dat cacheversion
-//   /cache/mangalists/ -> <source>_mangalist.dat
-//   /cache/<source>/<hash of the manga url>/ -> mangainfo.dat progress.dat cover.<type> cover_scaled.<type>
-//   /cache/<source>/<hash of the manga url>/images/ -> <hash of the chapter url>_<page>.jpg
-//   /cache/sources/ -> the installed sources: index.yaml <source>.yaml <source>.lua <source>.png common.lua (see
+//   /cache/mangalists/ -> <source id>_mangalist.dat
+//   /cache/<source id>/<hash of the manga url>/ -> mangainfo.dat progress.dat cover.<type> cover_scaled.<type>
+//   /cache/<source id>/<hash of the manga url>/images/ -> <hash of the chapter url>_<page>.jpg
+//   /cache/sources/ -> the installed sources: index.yaml <id>.yaml <id>.lua <id>.png common.lua (see
 //                      sources/README.md), bundled.yaml (the index of the bundled ones they got)
 //   /sources/ -> the bundled sources, the same files
 
@@ -57,19 +60,19 @@ public:
         return path.isEmpty() || QDir::isAbsolutePath(path) ? path : cacheDir + path;
     }
 
-    inline QString mangasourcedir(const QString &sourceName) { return cacheDir + sourceName + "/"; }
-    inline QString mangainfodir(const QString &sourceName, const QString &mangaUrl)
+    inline QString mangasourcedir(const QString &sourceId) { return cacheDir + sourceId + "/"; }
+    inline QString mangainfodir(const QString &sourceId, const QString &mangaUrl)
     {
-        return mangasourcedir(sourceName) + urlHash(mangaUrl, 16) + "/";
+        return mangasourcedir(sourceId) + urlHash(SourceUrls::relative(sourceId, mangaUrl), 16) + "/";
     }
-    inline QString mangaimagesdir(const QString &sourceName, const QString &mangaUrl)
+    inline QString mangaimagesdir(const QString &sourceId, const QString &mangaUrl)
     {
-        return mangainfodir(sourceName, mangaUrl) + "images/";
+        return mangainfodir(sourceId, mangaUrl) + "images/";
     }
     // the file of a page in the images directory
-    inline QString pagefilename(const QString &chapterUrl, int page)
+    inline QString pagefilename(const QString &sourceId, const QString &chapterUrl, int page)
     {
-        return QString("%1_%2.jpg").arg(urlHash(chapterUrl, 12)).arg(page);
+        return QString("%1_%2.jpg").arg(urlHash(SourceUrls::relative(sourceId, chapterUrl), 12)).arg(page);
     }
 
 private:

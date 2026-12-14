@@ -330,6 +330,10 @@ def mangaplus(f):
     case('award', 1005, detail(1005, 'Award', 'A', [[(2, [mp_chapter(61, 'One-shot', 'Bronze Award: Award')])]]))
     case('schedules', 1006, detail(1006, 'Schedules', 'A', [[(2, [mp_chapter(71, '#001', 'A')]),
                                                               (4, [mp_chapter(72, '#002', 'B')])]], schedule=10))
+    # the harness also loads the pages of the first and the last chapter: these cases are about the chapters, their
+    # page lists are empty
+    for cid in (11, 22, 41, 42, 51, 52, 61, 71, 72):
+        f.add(*viewer(cid, []), content_type='application/octet-stream')
 
     # the pages: a usable one, an expired one of another chapter whose page list doesn't have it (anymore), an
     # expired one of the chapter (its page list again, the image of it is expired too), a banner; the last chapter

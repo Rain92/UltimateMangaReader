@@ -95,7 +95,22 @@ void FavoritesWidget::showFavoritesList()
         rebuildTable();
     }
 
-    // after the list is on the screen
+    // the thumbnails of the rows on the screen that were made before come with the list: loaded after it they were a
+    // second e-ink refresh a moment later
+    int first = qMax(ui->tableWidget->rowAt(0), 0);
+    int last = qMin(first + window()->height() / SIZES.favoriteSectonHeight + 1, ui->tableWidget->rowCount());
+    for (int i = first; i < last; i++)
+    {
+        auto label = iconLabel(i);
+        if (!label || !label->pixmap().isNull())
+            continue;
+
+        QImage image = favoritesManager->cachedThumbnail(i);
+        if (!image.isNull())
+            setThumbnail(i, image);
+    }
+
+    // the others after the list is on the screen
     QTimer::singleShot(0, this,
                        [this]()
                        {
@@ -120,8 +135,13 @@ void FavoritesWidget::rebuildTable()
         insertRow(i);
 }
 
-static QString statusText(const QSharedPointer<MangaInfo> &info)
+static QString statusText(const FavoritesManager *favorites, int row)
 {
+    // removed, or it failed to load: the favorite still opens with what is cached
+    if (!favorites->isSourceAvailable(favorites->favorite(row).sourceId))
+        return "Source not available";
+
+    auto info = favorites->info(row);
     if (!info)
         return "Source not enabled";
 
@@ -141,12 +161,18 @@ static QString progressText(const ReadingProgress &progress)
 
 void FavoritesWidget::updateStatus(int row)
 {
+    auto source = ui->tableWidget->item(row, 1);
     auto status = ui->tableWidget->item(row, 2);
     auto progress = ui->tableWidget->item(row, 3);
-    if (!status || !progress)
+    if (!source || !status || !progress)
         return;
 
-    status->setText(statusText(favoritesManager->info(row)));
+    // (the url of the manga can have changed: its site moved it)
+    if (auto title = ui->tableWidget->cellWidget(row, 0))
+        title->setProperty("favoriteKey", favoritesManager->favorite(row).key());
+    // (e.g. a source that was renamed by an update)
+    source->setText(favoritesManager->sourceName(row));
+    status->setText(statusText(favoritesManager, row));
     progress->setText(progressText(favoritesManager->progress(row)));
 }
 
@@ -158,10 +184,10 @@ void FavoritesWidget::insertRow(int row)
 
     ui->tableWidget->insertRow(row);
 
-    QTableWidgetItem *hostwidget = new QTableWidgetItem(fav.sourceName);
+    QTableWidgetItem *hostwidget = new QTableWidgetItem(favoritesManager->sourceName(row));
     hostwidget->setTextAlignment(Qt::AlignCenter);
 
-    QTableWidgetItem *chapters = new QTableWidgetItem(statusText(favoritesManager->info(row)));
+    QTableWidgetItem *chapters = new QTableWidgetItem(statusText(favoritesManager, row));
     chapters->setTextAlignment(Qt::AlignCenter);
 
     QTableWidgetItem *progressitem = new QTableWidgetItem(progressText(favoritesManager->progress(row)));

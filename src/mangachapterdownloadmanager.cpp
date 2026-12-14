@@ -7,6 +7,8 @@ MangaChapterDownloadManager::MangaChapterDownloadManager(NetworkManager *network
       running(false),
       downloadJobs(),
       currentGeneration(0),
+      currentRemoved(false),
+      offlineNotified(false),
       currentFailed(),
       currentImagePaths(),
       failedChapters(),
@@ -17,8 +19,17 @@ MangaChapterDownloadManager::MangaChapterDownloadManager(NetworkManager *network
     connect(&downloadQueue, &DownloadQueue::progress, this,
             [this](int c, int t, int e) { emit downloadImagesProgress(c, t, e); });
     connect(&downloadQueue, &DownloadQueue::singleDownloadFailed, this,
-            [this](const QString &, const QString &, const QString &errorstr)
-            { emit error("Couldn't download image: " + errorstr); });
+            [this](const QString &, const QString &, const Error &e)
+            {
+                // one that still ran after a cancel (or the removal of its source)
+                if (currentGeneration != generation)
+                    return;
+                // it went offline meanwhile: the rest fails at once
+                if (e.code == Error::Offline || this->networkManager->isOffline())
+                    notifyOffline();
+                else
+                    emit error("Couldn't download image: " + e.message);
+            });
     connect(&downloadQueue, &DownloadQueue::allCompleted, this,
             &MangaChapterDownloadManager::downloadQueueJobsCompleted);
 }
@@ -31,6 +42,27 @@ void MangaChapterDownloadManager::cancelDownloads()
     downloadJobs.clear();
     downloadQueue.clearQueue();
     failedChapters.clear();
+}
+
+void MangaChapterDownloadManager::notifyOffline()
+{
+    if (!std::exchange(offlineNotified, true))
+        emit error(Error::offline().message);
+}
+
+void MangaChapterDownloadManager::cancelSource(const QString &sourceId)
+{
+    auto ofSource = [&sourceId](const MangaChapterRange &range) { return range.mangaInfo->sourceId == sourceId; };
+    downloadJobs.removeIf(ofSource);
+    failedChapters.removeIf(ofSource);
+
+    // the running job stops like at a cancel, the jobs of the other sources follow
+    if (running && currentManga && currentManga->sourceId == sourceId)
+    {
+        generation++;
+        currentRemoved = true;
+        downloadQueue.clearQueue();
+    }
 }
 
 void MangaChapterDownloadManager::downloadQueueJobsCompleted()
@@ -98,16 +130,22 @@ Task<> MangaChapterDownloadManager::runJob(MangaChapterRange job)
     const QStringList chapterUrls = job.chapterUrls;
     currentGeneration = jobGeneration;
     currentManga = mangaInfo;
+    currentRemoved = false;
+    offlineNotified = false;
     currentFailed.clear();
     currentImagePaths.clear();
 
     // An update of the chapters can move or remove them while the page lists and the images load: they are
     // looked up by url after every download.
-    auto chapterIndex = [&mangaInfo](const QString &url) { return mangaInfo->chapters.findChapter(url); };
+    auto chapterIndex = [&mangaInfo](const QString &url)
+    { return mangaInfo->chapters.findChapter(mangaInfo->sourceId, url); };
 
     emit downloadStart(mangaInfo->title);
 
     int pagelistErrors = 0;
+    // Offline (also when it goes offline meanwhile) nothing is downloaded: the chapters that need a download are
+    // left for a retry, with one message.
+    bool notAvailableOffline = false;
     for (int i = 0; i < chapterUrls.count() && !cancelled(); i++)
     {
         const QString &url = chapterUrls[i];
@@ -128,6 +166,14 @@ Task<> MangaChapterDownloadManager::runJob(MangaChapterRange job)
                 emit downloadPagelistProgress(i + 1, chapterUrls.count(), pagelistErrors);
                 break;
             }
+            // (a source can have put the error of being offline into its own)
+            else if (res.error().code == Error::Offline || networkManager->isOffline())
+            {
+                notAvailableOffline = true;
+                currentFailed.insert(url);
+                emit downloadPagelistProgress(i + 1, chapterUrls.count(), pagelistErrors);
+                break;
+            }
             else if (t == 2)
             {
                 currentFailed.insert(url);
@@ -139,8 +185,12 @@ Task<> MangaChapterDownloadManager::runJob(MangaChapterRange job)
             }
         }
     }
-    mangaInfo->serialize();
+    // its directory is gone with the source
+    if (!currentRemoved)
+        mangaInfo->serialize();
     int pagesErrors = 0;
+    // without a connection the pages would fail one after the other (each with its retries)
+    bool offline = false;
     QList<FileDownloadDescriptor> imageDescriptors;
     for (int i = 0; i < chapterUrls.count() && !cancelled(); i++)
     {
@@ -163,6 +213,15 @@ Task<> MangaChapterDownloadManager::runJob(MangaChapterRange job)
                 continue;
             }
 
+            if (networkManager->isOffline())
+                notAvailableOffline = true;
+            // a retry downloads the missing pages
+            if (offline || notAvailableOffline)
+            {
+                currentFailed.insert(url);
+                break;
+            }
+
             const QString linkUrl = mangaInfo->chapters[c].pages[p].link.url;
             auto image = co_await repository->pageImage(mangaInfo, c, p);
 
@@ -171,14 +230,30 @@ Task<> MangaChapterDownloadManager::runJob(MangaChapterRange job)
                 mangaInfo->chapters[c].pages[p].link.url != linkUrl)
                 break;
 
+            if (!image.has_value() && (image.error().code == Error::Offline || networkManager->isOffline()))
+            {
+                notAvailableOffline = true;
+                currentFailed.insert(url);
+                break;
+            }
             if (!image.has_value())
             {
                 pagesErrors++;
+                // one message per chapter
+                if (!currentFailed.contains(url))
+                    emit error(QString("Couldn't download page %1 of chapter %2: %3")
+                                   .arg(p + 1)
+                                   .arg(c + 1)
+                                   .arg(image.error().message));
                 currentFailed.insert(url);
-                emit error(QString("Couldn't download page %1 of chapter %2: %3")
-                               .arg(p + 1)
-                               .arg(c + 1)
-                               .arg(image.error().message));
+
+                // a lost connection leaves the rest of the job for a retry, a single broken page doesn't
+                auto code = image.error().code;
+                if (code == Error::Network || code == Error::Timeout || !networkManager->connected)
+                {
+                    offline = true;
+                    break;
+                }
                 continue;
             }
 
@@ -186,11 +261,10 @@ Task<> MangaChapterDownloadManager::runJob(MangaChapterRange job)
             if (image->url != linkUrl)
                 emit downloadPagesProgress(i + 1, chapterUrls.count(), pagesErrors);
 
-            imageDescriptors.append(repository->imageDownload(mangaInfo->sourceName, *image, path));
+            imageDescriptors.append(repository->imageDownload(mangaInfo->sourceId, *image, path));
             currentImagePaths.append({url, path});
         }
     }
-    mangaInfo->serialize();
 
     if (cancelled())
     {
@@ -198,6 +272,9 @@ Task<> MangaChapterDownloadManager::runJob(MangaChapterRange job)
         processNextJob();
         co_return;
     }
+
+    if (notAvailableOffline)
+        notifyOffline();
 
     if (imageDescriptors.isEmpty())
     {

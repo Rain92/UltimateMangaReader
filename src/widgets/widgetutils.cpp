@@ -47,18 +47,21 @@ QIcon sourceLogo(const QString &name, const QString &iconPath, int size)
     if (!iconPath.isEmpty() && logo.load(iconPath))
         return QIcon(logo);
 
-    QPixmap pixmap(size, size);
+    // in the screen's pixels, the size is a logical one
+    qreal ratio = windowPixelRatio();
+    QPixmap pixmap(QSize(size, size) * ratio);
+    pixmap.setDevicePixelRatio(ratio);
     pixmap.fill(Qt::white);
+    const QRectF rect(0, 0, size, size);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
     int border = qMax(2, size / 24);
     painter.setPen(QPen(Qt::black, border));
-    painter.drawRoundedRect(QRectF(pixmap.rect()).adjusted(border, border, -border, -border), size / 8.0,
-                            size / 8.0);
+    painter.drawRoundedRect(rect.adjusted(border, border, -border, -border), size / 8.0, size / 8.0);
     QFont font = painter.font();
     font.setBold(true);
     font.setPixelSize(size * 2 / 5);
     painter.setFont(font);
-    painter.drawText(pixmap.rect(), Qt::AlignCenter, name.left(2));
+    painter.drawText(rect, Qt::AlignCenter, name.left(2));
     return QIcon(pixmap);
 }

@@ -5,7 +5,8 @@
 
 #include "sourceregistry.h"
 
-// The sources of the registry with a check box each, for the dialogs. It follows the changes of the registry.
+// The sources of the registry with a check box each, for the dialogs, by their ids (their names are shown). It
+// follows the changes of the registry.
 class SourceListModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -20,7 +21,7 @@ public:
     };
     enum Roles
     {
-        NameRole = Qt::UserRole + 1,
+        IdRole = Qt::UserRole + 1,
     };
 
     SourceListModel(SourceRegistry *sources, Mode mode, QObject *parent = nullptr);
@@ -29,20 +30,22 @@ public:
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override;
 
-    bool isChecked(const QString &name) const;
-    void setChecked(const QString &name, bool checked);
+    // How the source is shown.
+    QString name(const QString &id) const;
+    bool isChecked(const QString &id) const;
+    void setChecked(const QString &id, bool checked);
     // SelectSources: checks all of them.
     void selectAll();
     // In the order of the list.
-    QStringList checkedNames() const;
+    QStringList checkedIds() const;
 
 private:
     SourceRegistry *sources;
     Mode mode;
-    QStringList names;
+    QStringList ids;
     // SelectSources: the ones that were unchecked, a new source is checked
     QSet<QString> unselected;
 
-    QStringList currentNames() const;
+    QStringList currentIds() const;
     void sourcesChanged();
 };

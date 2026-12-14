@@ -6,28 +6,18 @@ kobo {
 
     INCLUDEPATH += $$KOBO_PLATFORM_PLUGIN_PATH/src
 
-    # the libraries are in the toolchain's sysroot
-    LIBS += -lturbojpeg -lpng -lwebp
-
-    # clock_gettime lives in librt in the Kobo toolchain's glibc 2.15
-    LIBS += -lrt
-
     SOURCES += src/device_kobo.cpp
 
     target.path = /mnt/onboard/.adds/UltimateMangaReader
     INSTALLS += target
 }
 else { # default is desktop
-    # the native image pipeline uses the tj3 api of libjpeg-turbo 3.0+
-    CONFIG += link_pkgconfig
-    PKGCONFIG += libturbojpeg libpng libwebp
-
     SOURCES += src/device_desktop.cpp
 }
 
 QT    += widgets svg
-# backtraces with function names (stacktrace.cpp)
-QMAKE_LFLAGS += -rdynamic
+# backtraces with function names (stacktrace.cpp), a flag of the GNU linker
+unix:!macx: QMAKE_LFLAGS += -rdynamic
 
 TARGET = UltimateMangaReader
 

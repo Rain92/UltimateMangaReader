@@ -1,66 +1,85 @@
 #include "mangaliststore.h"
 
+#include <QFileInfo>
 #include <QSaveFile>
 
 #include "cachefile.h"
 #include "perftimer.h"
 #include "staticsettings.h"
 
-static QString listPath(const QString &source)
+static QString listPath(const QString &sourceId)
 {
-    return CONF.mangaListDir + source + "_mangalist.dat";
+    return CONF.mangaListDir + sourceId + "_mangalist.dat";
 }
 
-MangaList &MangaListStore::list(const QString &source)
+MangaList &MangaListStore::list(const QString &sourceId)
 {
-    auto it = lists.find(source);
+    auto it = lists.find(sourceId);
     if (it != lists.end())
         return it->second;
 
     PerfTimer timer("loadMangaList");
-    if (read(source) && !lists[source].isSortedBy(listOrder))
+    if (read(sourceId) && !lists[sourceId].isSortedBy(listOrder))
     {
-        lists[source].sortBy(listOrder);
-        save(source);
+        lists[sourceId].sortBy(listOrder);
+        save(sourceId);
     }
-    return lists[source];
+    return lists[sourceId];
 }
 
-void MangaListStore::remove(const QString &source)
+void MangaListStore::remove(const QString &sourceId)
 {
-    lists.erase(source);
-    QFile::remove(listPath(source));
+    lists.erase(sourceId);
+    QFile::remove(listPath(sourceId));
 }
 
-bool MangaListStore::isLoaded(const QString &source) const
+bool MangaListStore::isLoaded(const QString &sourceId) const
 {
-    return lists.contains(source);
+    return lists.contains(sourceId);
 }
 
-bool MangaListStore::save(const QString &source)
+void MangaListStore::unload(const QString &sourceId)
+{
+    lists.erase(sourceId);
+}
+
+void MangaListStore::unloadAllBut(const QStringList &sourceIds)
+{
+    std::erase_if(lists, [&sourceIds](const auto &entry) { return !sourceIds.contains(entry.first); });
+}
+
+bool MangaListStore::save(const QString &sourceId)
 {
     // the old list stays until the new one is complete (the lists have megabytes)
-    QSaveFile file(listPath(source));
+    QSaveFile file(listPath(sourceId));
     if (!file.open(QIODevice::WriteOnly))
         return false;
 
     QDataStream out(&file);
     writeCacheFileHeader(out, CacheFile::MangaList);
-    out << lists[source];
+    out << lists[sourceId];
     return out.status() == QDataStream::Ok && file.commit();
 }
 
-bool MangaListStore::reload(const QString &source)
+bool MangaListStore::replace(const QString &sourceId, MangaList list)
 {
-    return read(source);
+    list.filter();
+    list.sortBy(listOrder);
+    lists[sourceId] = std::move(list);
+    return save(sourceId);
 }
 
-bool MangaListStore::read(const QString &source)
+bool MangaListStore::reload(const QString &sourceId)
 {
-    auto &list = lists[source];
+    return read(sourceId);
+}
+
+bool MangaListStore::read(const QString &sourceId)
+{
+    auto &list = lists[sourceId];
     list = MangaList();
 
-    QFile file(listPath(source));
+    QFile file(listPath(sourceId));
     if (!file.open(QIODevice::ReadOnly))
         return false;
 
@@ -72,12 +91,33 @@ bool MangaListStore::read(const QString &source)
                       list.popularityRanks.size() == list.titles.size() && list.size == list.titles.size();
     if (in.status() != QDataStream::Ok || !consistent)
     {
-        qDebug() << "Couldn't read the manga list of" << source;
+        qDebug() << "Couldn't read the manga list of" << sourceId;
         list = MangaList();
         return false;
     }
 
     return true;
+}
+
+QString MangaListStore::urlOfTitle(const QString &sourceId, const QString &title, const QString &baseUrl)
+{
+    bool loaded = isLoaded(sourceId);
+    const auto &list = this->list(sourceId);
+
+    QString url;
+    qsizetype first = list.titles.indexOf(title);
+    if (first >= 0 && list.titles.indexOf(title, first + 1) < 0)
+        url = list.absoluteUrls ? list.urls[first] : baseUrl + list.urls[first];
+
+    // the lists have megabytes, only the ones that are shown or updated stay
+    if (!loaded)
+        unload(sourceId);
+    return url;
+}
+
+QDateTime MangaListStore::savedAt(const QString &sourceId) const
+{
+    return QFileInfo(listPath(sourceId)).lastModified();
 }
 
 QStringList MangaListStore::setOrder(MangaOrderMethod order)
@@ -86,11 +126,11 @@ QStringList MangaListStore::setOrder(MangaOrderMethod order)
 
     // the lists that aren't loaded yet are sorted when they are (loading all of them takes seconds)
     QStringList sorted;
-    for (auto &[source, list] : lists)
+    for (auto &[sourceId, list] : lists)
     {
         list.sortBy(order);
-        save(source);
-        sorted.append(source);
+        save(sourceId);
+        sorted.append(sourceId);
     }
     return sorted;
 }

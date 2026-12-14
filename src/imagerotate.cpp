@@ -1,9 +1,9 @@
 #include "imagerotate.h"
 
 #include <algorithm>
-#include <cstdint>
 
 #ifdef __ARM_NEON__
+#include <arm_neon.h>
 
 // Transposes a 16x16 byte block held in 16 vector registers (row i in r[i]).
 // Classic 4 stage butterfly: interleave pairs at 8, 16, 32 and 64 bit granularity.
@@ -126,7 +126,7 @@ static void rotate180_NEON(const uint8_t *src, int size, uint8_t *dst)
         dst[size - 1 - i] = src[i];
 }
 
-static void rotateBuffer_NEON(const uint8_t *src, int width, int height, int rotation, uint8_t *dst)
+void rotateBuffer_NEON(const uint8_t *src, int width, int height, int rotation, uint8_t *dst)
 {
     if (rotation == 90)
         rotate90_NEON(src, width, height, dst);
@@ -136,9 +136,9 @@ static void rotateBuffer_NEON(const uint8_t *src, int width, int height, int rot
         rotate180_NEON(src, width * height, dst);
 }
 
-#else
+#endif
 
-static void rotateBuffer_fallback(const uint8_t *src, int width, int height, int rotation, uint8_t *dst)
+void rotateBuffer_fallback(const uint8_t *src, int width, int height, int rotation, uint8_t *dst)
 {
     int nw = rotation == 180 ? width : height;
     int nh = rotation == 180 ? height : width;
@@ -158,27 +158,11 @@ static void rotateBuffer_fallback(const uint8_t *src, int width, int height, int
             dst[p2] = src[p1];
 }
 
-#endif
-
-QByteArray rotateBuffer(const QByteArray &buffer, int width, int height, int rotation)
+void rotateBuffer(const uint8_t *src, int width, int height, int rotation, uint8_t *dst)
 {
-    if (rotation % 90 != 0)
-        return QByteArray();
-
-    if (rotation == 0)
-        return QByteArray(buffer);
-
-    QByteArray newBuffer;
-    newBuffer.resize(width * height);
-
-    const uint8_t *src = reinterpret_cast<const uint8_t *>(buffer.constData());
-    uint8_t *dst = reinterpret_cast<uint8_t *>(newBuffer.data());
-
 #ifdef __ARM_NEON__
     rotateBuffer_NEON(src, width, height, rotation, dst);
 #else
     rotateBuffer_fallback(src, width, height, rotation, dst);
 #endif
-
-    return newBuffer;
 }

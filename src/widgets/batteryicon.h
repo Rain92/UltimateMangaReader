@@ -23,6 +23,8 @@ private:
     QPixmap fullIcon;
     QPixmap chargingIcon;
     QPixmap emptyIcon;
+    // what the shown icon was drawn for
+    int lastKey;
     QLabel *tooltipLabel;
 
     QPair<int, bool> getBatteryState();

@@ -16,5 +16,6 @@ private:
     SourceListModel *model;
 
     void rebuild();
-    void updateChecks();
+    // their checks and names
+    void updateBoxes();
 };

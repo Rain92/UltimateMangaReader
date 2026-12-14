@@ -98,13 +98,13 @@ int benchReading(MangaRepository &repository, MangaSourceBase *source, const QSt
                 if (c == 0 && p == 0)
                 {
                     auto link = *image;
-                    auto name = source->name;
+                    auto id = source->id;
                     steps.append({"image", QString("%1 #%2 p%3").arg(title).arg(c).arg(p),
-                                  [&repository, name, link, imagesDir](int round)
+                                  [&repository, id, link, imagesDir](int round)
                                   {
                                       auto path = QString("%1/%2.jpg").arg(imagesDir).arg(round);
                                       QFile::remove(path);
-                                      auto job = repository.downloadImage(name, link, path);
+                                      auto job = repository.downloadImage(id, link, path);
                                       bool ok = job && job->await(60000);
                                       QFile::remove(path);
                                       return ok;

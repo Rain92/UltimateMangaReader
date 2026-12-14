@@ -10,6 +10,7 @@ MangaImageWidget::MangaImageWidget(QWidget *parent)
     : QFrame(parent),
       lastY(0),
       vOffset(0),
+      scrolled(false),
       showError(false),
       errorImage(new QImage(":/images/icons/file-error.png"))
 {
@@ -60,21 +61,32 @@ void MangaImageWidget::showErrorImage()
 void MangaImageWidget::mousePressEvent(QMouseEvent *event)
 {
     lastY = event->pos().y();
+    scrolled = false;
 }
 
 void MangaImageWidget::mouseReleaseEvent(QMouseEvent *event)
 {
     lastY = event->pos().y();
     Device::get().setFastRefresh(false);
-    this->update();
+    // the page in full quality after the fast refreshes of the scrolling. Without them (a tap, a swipe on a page
+    // that fits) it would be a full refresh of the unchanged page. (The flag stays until the next touch: the
+    // gestures of this one come around the release.)
+    if (scrolled)
+        this->update();
 }
 
 void MangaImageWidget::mouseMoveEvent(QMouseEvent *event)
 {
     int deltay = lastY - event->pos().y();
     lastY = event->pos().y();
+    int previous = vOffset;
     setVOffset(vOffset + 2 * deltay);
-    Device::get().setFastRefresh(true);
+    // only the scrolling is refreshed fast
+    if (vOffset != previous)
+    {
+        scrolled = true;
+        Device::get().setFastRefresh(true);
+    }
 }
 
 void MangaImageWidget::paintEvent(QPaintEvent *)

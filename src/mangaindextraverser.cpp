@@ -6,10 +6,35 @@ MangaIndexTraverser::MangaIndexTraverser(MangaRepository *repository, QSharedPoi
 {
 }
 
+Result<int> MangaIndexTraverser::loadPageList(int chapter)
+{
+    if (mangaInfo->chapters.at(chapter).pagesLoaded)
+        return chapter;
+
+    const QString chapterUrl = mangaInfo->chapters.at(chapter).chapterUrl;
+    auto res = repository->loadPageList(mangaInfo, chapter).wait();
+    if (!res.has_value())
+        return Err(res.error());
+    // the next session would download it again
+    mangaInfo->serialize();
+
+    // an update of the chapters can have moved it meanwhile (event loop)
+    chapter = mangaInfo->chapters.findChapter(mangaInfo->sourceId, chapterUrl);
+    if (chapter < 0)
+        return Err(Error::NotFound, QString("The chapter isn't there anymore."));
+    return chapter;
+}
+
 Result<bool> MangaIndexTraverser::increment()
 {
     if (chapter < 0 || chapter >= mangaInfo->chapters.count())
         return false;
+
+    // without its page list the chapter would count as one without pages (e.g. its open failed offline)
+    auto current = loadPageList(chapter);
+    if (!current.has_value())
+        return Err(current.error());
+    chapter = current.value();
 
     if (page + 1 < mangaInfo->chapters.at(chapter).pages.count())
     {
@@ -36,16 +61,11 @@ Result<bool> MangaIndexTraverser::decrement()
     }
     else if (chapter > 0)
     {
-        if (!mangaInfo->chapters.at(chapter - 1).pagesLoaded)
-        {
-            auto res = repository->loadPageList(mangaInfo, chapter - 1).wait();
-            if (!res.has_value())
-                return Err(res.error());
-            // the next session would download it again
-            mangaInfo->serialize();
-        }
+        auto previous = loadPageList(chapter - 1);
+        if (!previous.has_value())
+            return Err(previous.error());
 
-        return setChecked(chapter - 1, qMax(0, mangaInfo->chapters.at(chapter - 1).pages.count() - 1));
+        return setChecked(previous.value(), qMax(0, mangaInfo->chapters.at(previous.value()).pages.count() - 1));
     }
     else
     {
@@ -59,16 +79,17 @@ Result<bool> MangaIndexTraverser::setChecked(int chapter, int page)
         (chapter == this->chapter && page == this->page))
         return false;
 
-    if (!mangaInfo->chapters.at(chapter).pagesLoaded)
-    {
-        auto res = repository->loadPageList(mangaInfo, chapter).wait();
+    auto loaded = loadPageList(chapter);
+    if (!loaded.has_value())
+        return Err(loaded.error());
+    chapter = loaded.value();
 
-        if (!res.has_value())
-            return Err(res.error());
-        mangaInfo->serialize();
-    }
-
-    if (page >= mangaInfo->chapters.at(chapter).pages.count())
+    // a jump beyond the last page (the goto sheet can't know the count of a chapter that wasn't opened) lands on it
+    const int pages = mangaInfo->chapters.at(chapter).pages.count();
+    if (pages == 0)
+        return false;
+    page = qMin(page, pages - 1);
+    if (chapter == this->chapter && page == this->page)
         return false;
 
     this->chapter = chapter;

@@ -8,7 +8,8 @@ BatteryIcon::BatteryIcon(QWidget *parent)
     : QLabel(parent),
       fullIcon(":/images/icons/batteryfull.png"),
       chargingIcon(":/images/icons/batterycharging.png"),
-      emptyIcon(":/images/icons/batteryempty.png")
+      emptyIcon(":/images/icons/batteryempty.png"),
+      lastKey(-1)
 {
     setScaledContents(true);
     setFixedSize(SIZES.batteryIconHeight * 2, SIZES.batteryIconHeight + 1);
@@ -23,7 +24,7 @@ BatteryIcon::BatteryIcon(QWidget *parent)
 void BatteryIcon::mousePressEvent(QMouseEvent *)
 {
     int level = Device::get().batteryLevel();
-    tooltipLabel->setText(QString::number(level) + "%");
+    tooltipLabel->setText(level < 0 ? QString("?") : QString::number(level) + "%");
     tooltipLabel->move(this->mapToParent(QPoint(-10, this->width() / 2 + 6)));
     tooltipLabel->adjustSize();
     tooltipLabel->show();
@@ -39,6 +40,12 @@ void BatteryIcon::updateIcon()
     QPair<int, bool> batterystate = getBatteryState();
     int bat = batterystate.first;
     bool charging = batterystate.second;
+
+    // a new pixmap is repainted (an e-ink refresh) even if it looks the same, the fill changes every 2%
+    int key = bat >= 98 ? 1000 : charging ? 1001 : qMax(0, bat) / 2;
+    if (key == lastKey)
+        return;
+    lastKey = key;
 
     if (bat >= 98)
     {

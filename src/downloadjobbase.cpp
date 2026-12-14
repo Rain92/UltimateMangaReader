@@ -36,7 +36,7 @@ DownloadJobBase::DownloadJobBase(QNetworkAccessManager *networkManager, const Do
             {
                 retryHold.reset();
                 if (!isFinished())
-                    startAttempt();
+                    gatedAttempt([this]() { startAttempt(); });
             });
 }
 
@@ -91,12 +91,30 @@ void DownloadJobBase::start()
 void DownloadJobBase::restart()
 {
     resetState();
-    start();
+    gatedAttempt([this]() { start(); });
+}
+
+void DownloadJobBase::gatedAttempt(std::function<void()> attempt)
+{
+    auto guarded = [this, guard = QPointer<DownloadJobBase>(this), startedRun = run, attempt = std::move(attempt)]()
+    {
+        if (guard && run == startedRun && !isFinished())
+            attempt();
+    };
+    if (attemptGate)
+        attemptGate(this, std::move(guarded));
+    else
+        guarded();
 }
 
 void DownloadJobBase::cancel()
 {
-    abortWith({Error::Cancelled, "Download cancelled", 0});
+    fail({Error::Cancelled, "Download cancelled", 0});
+}
+
+void DownloadJobBase::fail(const Error &error)
+{
+    abortWith(error);
 }
 
 bool DownloadJobBase::await(int maxWait)
@@ -141,29 +159,24 @@ void DownloadJobBase::resetState()
     deadlineTimer.stop();
     retryTimer.stop();
     retryHold.reset();
+    abortRequests();
+    reply.reset();
+}
+
+void DownloadJobBase::abortRequests()
+{
     // only the job's own handlers: the abort finishes the reply, which releases its activity count
     if (reply)
     {
         reply->disconnect(this);
         reply->abort();
     }
-    reply.reset();
 }
 
 bool DownloadJobBase::retryLater(QNetworkReply *reply)
 {
-    if (isFinished() || retries >= request.maxRetries || !isTransientError(reply))
-        return false;
-
-    qint64 delay = retryAfter(reply);
-    // a server that wants a break of more than a minute isn't asked again
-    if (delay > 60000)
-        return false;
+    qint64 delay = nextRetryDelay(reply, retries);
     if (delay < 0)
-        delay = qMin<qint64>(qint64(request.retryDelay) << retries, request.maxRetryDelay);
-
-    // no time left for another attempt
-    if (deadlineTimer.isActive() && deadlineTimer.remainingTime() < delay + 100)
         return false;
 
     retries++;
@@ -172,6 +185,27 @@ bool DownloadJobBase::retryLater(QNetworkReply *reply)
     retryHold = holdActivity();
     retryTimer.start(int(delay));
     return true;
+}
+
+qint64 DownloadJobBase::nextRetryDelay(QNetworkReply *reply, int retries) const
+{
+    if (isFinished() || retries >= request.maxRetries || !isTransientError(reply))
+        return -1;
+
+    qint64 delay = retryAfter(reply);
+    // a server that wants a break of more than a minute isn't asked again
+    if (delay > 60000)
+        return -1;
+    // bounded: scripts and definitions choose the retries, a shift by 64 or more bits is undefined
+    if (delay < 0)
+        delay = qMin<qint64>(qint64(qMax(0, request.retryDelay)) << qMin(retries, 30),
+                             qMax(0, request.maxRetryDelay));
+
+    // no time left for another attempt
+    if (deadlineTimer.isActive() && deadlineTimer.remainingTime() < delay + 100)
+        return -1;
+
+    return delay;
 }
 
 qint64 DownloadJobBase::retryAfter(QNetworkReply *reply)
@@ -232,23 +266,19 @@ void DownloadJobBase::finishFailed(const Error &error)
 void DownloadJobBase::abortWith(const Error &error)
 {
     finishFailed(error);
-    if (reply)
-    {
-        // only the job's own handlers: the abort finishes the reply, which releases its activity count
-        reply->disconnect(this);
-        reply->abort();
-    }
+    abortRequests();
 }
 
 Error DownloadJobBase::replyError(QNetworkReply *reply)
 {
     int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (status > 0)
+    if (status >= 400)
         return {Error::Http, QString("Download error %1: %2").arg(status).arg(reply->errorString()), status};
 
-    // the transfer timeout of the request
+    // No answer, or it broke off after the headers (the status stays, e.g. 200). Timeout: the transfer timeout of
+    // the request.
     auto code = reply->error() == QNetworkReply::OperationCanceledError ? Error::Timeout : Error::Network;
-    return {code, QString("Download error: %1").arg(reply->errorString()), 0};
+    return {code, QString("Download error: %1").arg(reply->errorString()), status};
 }
 
 bool DownloadJobBase::isTransientError(QNetworkReply *reply) const
@@ -256,10 +286,10 @@ bool DownloadJobBase::isTransientError(QNetworkReply *reply) const
     int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (status == 408 || status == 429 || status >= 500 || request.retryStatuses.contains(status))
         return true;
-    if (status > 0)
+    if (status >= 400)
         return false;
 
-    // no answer: anything but errors of the request itself
+    // no answer, or it broke off after the headers: anything but errors of the request itself
     switch (reply->error())
     {
         case QNetworkReply::ProtocolUnknownError:
@@ -319,30 +349,4 @@ void DownloadJobBase::waitMs(qint64 ms)
     QEventLoop loop;
     QTimer::singleShot(static_cast<int>(ms), &loop, &QEventLoop::quit);
     loop.exec();
-}
-
-void executeOnJobCompletion(QSharedPointer<DownloadJobBase> job, std::function<void()> lambda)
-{
-    if (job->isCompleted)
-    {
-        lambda();
-        return;
-    }
-    if (job->hasFailed())
-        return;
-
-    // the connections keep the job, until the context is deleted
-    auto context = new QObject();
-    auto release = [context, job]()
-    {
-        QObject::disconnect(job.get(), nullptr, context, nullptr);
-        context->deleteLater();
-    };
-    QObject::connect(job.get(), &DownloadJobBase::completed, context,
-                     [release, lambda]()
-                     {
-                         release();
-                         lambda();
-                     });
-    QObject::connect(job.get(), &DownloadJobBase::downloadError, context, release);
 }

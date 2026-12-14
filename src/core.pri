@@ -2,6 +2,8 @@
 # Shared by the app and the test harness (tests/harness). The sources are scripts (sources/), run by
 # src/mangasources/luasource.*.
 
+!versionAtLeast(QT_VERSION, 6.12.0): error("Qt 6.12 or newer is required, this is the qmake of Qt $$QT_VERSION")
+
 INCLUDEPATH += $$PWD $$PWD/mangasources $$PWD/scripting $$PWD/..
 
 include($$PWD/../thirdparty/lua/lua.pri)
@@ -49,10 +51,12 @@ HEADERS += \
     $$PWD/scripting/lualibs.h \
     $$PWD/result.h \
     $$PWD/settings.h \
+    $$PWD/simdkernels.h \
     $$PWD/sizes.h \
     $$PWD/sourceindex.h \
     $$PWD/sourcelistmodel.h \
     $$PWD/sourceregistry.h \
+    $$PWD/sourceurls.h \
     $$PWD/sourceupdater.h \
     $$PWD/stacktrace.h \
     $$PWD/standbymanager.h \
@@ -103,6 +107,7 @@ SOURCES += \
     $$PWD/sourceindex.cpp \
     $$PWD/sourcelistmodel.cpp \
     $$PWD/sourceregistry.cpp \
+    $$PWD/sourceurls.cpp \
     $$PWD/sourceupdater.cpp \
     $$PWD/stacktrace.cpp \
     $$PWD/standbymanager.cpp \
@@ -115,6 +120,17 @@ SOURCES += \
 
 QT += core gui network concurrent
 CONFIG += c++23
+
+# the libraries of the native image pipeline (imageprocessingnative.cpp, the tj3 api of libjpeg-turbo 3.0+)
+kobo {
+    # in the toolchain's sysroot
+    LIBS += -lturbojpeg -lpng -lwebp
+    # clock_gettime lives in librt in the Kobo toolchain's glibc 2.15
+    LIBS += -lrt
+} else {
+    CONFIG += link_pkgconfig
+    PKGCONFIG += libturbojpeg libpng libwebp
+}
 
 # keep the code free of APIs that are deprecated in the Qt version it is built with
 DEFINES += QT_DISABLE_DEPRECATED_UP_TO=0x060C00 QT_NO_FOREACH

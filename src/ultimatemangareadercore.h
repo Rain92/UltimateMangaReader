@@ -21,20 +21,24 @@ class UltimateMangaReaderCore : public QObject
     Q_OBJECT
 public:
     explicit UltimateMangaReaderCore(QObject *parent = nullptr);
+    ~UltimateMangaReaderCore() override;
+
+    // before the children, which keep pointers to them
+    Settings settings;
+    MangaListStore mangaLists;
+    // of the sources that couldn't be loaded at the start
+    QStringList sourceLoadErrors;
 
     NetworkManager *networkManager;
     // before the sources: they are loaded from its directory
     SourceUpdater *sourceUpdater;
     SourceRegistry *sources;
     MangaRepository *repository;
-    MangaListStore mangaLists;
     MangaController *mangaController;
 
     FavoritesManager *favoritesManager;
     MangaChapterDownloadManager *mangaChapterDownloadManager;
     SuspendManager *suspendManager;
-
-    Settings settings;
 
     StandbyManager *standbyManager;
     MangaListUpdater *mangaListUpdater;
@@ -60,6 +64,10 @@ signals:
     void error(const QString &error);
 
     void timeTick();
+
+protected:
+    // input restarts the auto suspend
+    bool eventFilter(QObject *obj, QEvent *event) override;
 
 private:
     QTimer timer;

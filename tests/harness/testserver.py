@@ -108,4 +108,7 @@ class H(http.server.BaseHTTPRequestHandler):
         else:
             self.send(404)
     do_HEAD = do_GET
-http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
+server = http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H)
+# the port (a free one for port 0) once it listens, run.sh waits for it
+print(server.server_address[1], flush=True)
+server.serve_forever()

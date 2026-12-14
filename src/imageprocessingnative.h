@@ -6,7 +6,8 @@
 
 QImage loadQImageFast(const QString &path);
 
-// decoded: whether the image could be decoded (a null result then failed later)
+// decoded: whether Qt's decoders shouldn't try it: it could be decoded (a null result then failed later), or it is too
+// large (they need more memory)
 QImage processImageN(const QByteArray &buffer, QSize screenSize, DoublePageMode doublePageMode, bool trim,
                      bool manhwaMode, bool *decoded = nullptr);
 

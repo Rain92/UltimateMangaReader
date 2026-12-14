@@ -21,7 +21,8 @@ public:
     ~FavoritesWidget();
 
     void setFavoritesManager(FavoritesManager *manager);
-    // Shows the list right away, the thumbnails and the updates of the infos (downloads) follow.
+    // Shows the list right away, with the thumbnails of the rows on the screen that were made before. The other
+    // thumbnails and the updates of the infos (downloads) follow.
     void showFavoritesList();
 
 signals:

@@ -22,6 +22,7 @@ public:
     ~MangaInfoWidget();
 
     void setManga(QSharedPointer<MangaInfo> manga);
+    QSharedPointer<MangaInfo> manga() const { return currentmanga; }
     void setFavoriteButtonState(bool state);
 
 signals:

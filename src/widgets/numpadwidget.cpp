@@ -28,14 +28,14 @@ void NumpadWidget::setupButtons()
             btn->setIcon(icon);
             btn->setText("");
         }
-        else if (btn->text() == "OK")
-            btn->setProperty("key", Qt::Key_Enter);
         else
             btn->setProperty("key", Qt::Key_0 + btn->text().trimmed().toInt());
 
         btn->setFocusPolicy(Qt::NoFocus);
         btn->setFixedHeight(SIZES.buttonSize);
-        btn->setFixedWidth(SIZES.buttonSize * 2);
+        // the 0 spans two columns
+        const int keyWidth = SIZES.buttonSize * 2;
+        btn->setFixedWidth(btn == ui->pushButton0 ? keyWidth * 2 + ui->gridLayout->spacing() : keyWidth);
     }
 
     QObject::connect(ui->buttonGroupAllButtons, &QButtonGroup::buttonPressed, this,

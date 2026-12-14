@@ -79,6 +79,7 @@ private:
     void timerTick();
     void onSuspend();
     void onResume();
+    void checkInputBlocked();
 
     // Asks the repository for updates of the sources, once (again after a network error), when the app is online.
     // reportErrors: shows why it failed (e.g. after the repository was changed).
@@ -97,6 +98,8 @@ private:
     VirtualKeyboard *virtualKeyboard;
     ErrorMessageWidget *errorMessageWidget;
     QTimer *powerButtonTimer;
+    // the start (onResume) happens on the first show only
+    bool shown;
 
     MenuDialog *menuDialog;
     SettingsDialog *settingsDialog;

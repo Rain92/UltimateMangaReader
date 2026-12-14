@@ -6,6 +6,7 @@
 #include "greyscaleimage.h"
 #include "imageprocessingqt.h"
 #include "perftimer.h"
+#include "simdkernels.h"
 #include "trimrect.h"
 
 QImage loadQImageFast(const QString &path)
@@ -23,15 +24,18 @@ QImage loadQImageFast(const QString &path)
     file.close();
     timer.lap("read");
 
-    QImage img = decodeToQImage(buffer);
+    bool tooLarge = false;
+    QImage img = decodeToQImage(buffer, &tooLarge);
 
-    if (img.isNull())
+    // Qt's decoders for the other formats, not for one that is too large (they need more memory)
+    if (img.isNull() && !tooLarge)
         return QImage(path);
 
     return img;
 }
 
-// The size a JPEG has to be decoded at so that the page is never upscaled afterwards.
+// The size a JPEG is decoded at so that the page isn't upscaled afterwards. It has 10% headroom for trimming: a page
+// that is trimmed by more than that can be upscaled a little (a full size decode would be slower).
 static QSize minDecodeSize(QSize jpegSize, QSize screenSize, int rot90, bool trim, bool manhwaMode)
 {
     QSize rotated = rot90 != 0 ? jpegSize.transposed() : jpegSize;
@@ -56,13 +60,20 @@ QImage processImageN(const QByteArray &buffer, QSize screenSize, DoublePageMode 
         *decoded = false;
 
     GreyscaleImage img;
+    // one that is too large isn't for Qt's decoders either, they need more memory
+    auto failed = [&]()
+    {
+        if (decoded)
+            *decoded = img.tooLarge;
+        return QImage();
+    };
 
     int rot90 = 0;
 
     if (isPng(buffer))
     {
         if (!img.loadFromPng(buffer) || !img.isValid())
-            return QImage();
+            return failed();
 
         rot90 = calcRotationInfo(img.size(), screenSize, doublePageMode);
     }
@@ -78,7 +89,7 @@ QImage processImageN(const QByteArray &buffer, QSize screenSize, DoublePageMode 
         // decoding everything and resizing afterwards.
         QSize minSize = minDecodeSize(jpegSize, screenSize, rot90, trim, manhwaMode);
         if (!img.loadFromJpeg(buffer, minSize) || !img.isValid())
-            return QImage();
+            return failed();
     }
     else if (isWebp(buffer))
     {
@@ -89,7 +100,7 @@ QImage processImageN(const QByteArray &buffer, QSize screenSize, DoublePageMode 
         rot90 = calcRotationInfo(webpSize, screenSize, doublePageMode);
 
         if (!img.loadFromWebp(buffer) || !img.isValid())
-            return QImage();
+            return failed();
     }
     else
     {
@@ -118,6 +129,8 @@ QImage processStitchedImageN(const QByteArray &top, const QByteArray &bottom, QS
         qDebug() << "Can't stitch images of different widths:" << upper.size() << lower.size();
         return QImage();
     }
+    if (!decodedSizeAllowed(upper.width, qint64(upper.height) + lower.height))
+        return QImage();
     timer.lap("decode");
 
     // the buffers have no line padding, one below the other is just one after the other
@@ -138,20 +151,31 @@ QImage processDecodedImage(const QImage &decoded, QSize screenSize, DoublePageMo
     if (decoded.isNull())
         return QImage();
 
-    QImage grey = decoded.format() == QImage::Format_Grayscale8
-                      ? decoded
-                      : decoded.convertToFormat(QImage::Format_Grayscale8);
-    if (grey.isNull())
-        return QImage();
+    // GreyscaleImage buffers have no line padding
+    const int width = decoded.width();
+    QByteArray packed(qsizetype(width) * decoded.height(), Qt::Uninitialized);
+    if (decoded.format() == QImage::Format_Grayscale8)
+    {
+        for (int y = 0; y < decoded.height(); y++)
+            memcpy(packed.data() + qsizetype(y) * width, decoded.constScanLine(y), width);
+    }
+    else
+    {
+        // The luma like the JPEG and WebP decoders give it, transparent parts are paper: on white, like the native
+        // decoders do it (the grey would be the one of the colour stored under them, usually black). Not with a
+        // QPainter and Qt's conversion to grey: on the device that takes 15 times as long (colour managed), and
+        // QPainter paints only 32767 rows on 32 bit.
+        QImage argb = decoded;
+        if (argb.format() != QImage::Format_ARGB32 && argb.format() != QImage::Format_RGB32)
+            argb = decoded.convertToFormat(decoded.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+        if (argb.isNull())
+            return QImage();
+        for (int y = 0; y < argb.height(); y++)
+            argbToGreyOnWhite(argb.constScanLine(y), (uint8_t *)packed.data() + qsizetype(y) * width, width);
+    }
     timer.lap("togrey");
 
-    // GreyscaleImage buffers have no line padding
-    const int width = grey.width();
-    QByteArray packed(width * grey.height(), Qt::Uninitialized);
-    for (int y = 0; y < grey.height(); y++)
-        memcpy(packed.data() + y * width, grey.constScanLine(y), width);
-
-    GreyscaleImage img(grey.size(), std::move(packed));
+    GreyscaleImage img(decoded.size(), std::move(packed));
     int rot90 = calcRotationInfo(img.size(), screenSize, doublePageMode);
     return finishPage(img, rot90, screenSize, trim, manhwaMode, timer);
 }
