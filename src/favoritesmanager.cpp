@@ -88,7 +88,7 @@ void FavoritesManager::deserialize()
     }
 
     for (const auto &fav : std::as_const(favorites))
-        entries.append({fav, {}, {}});
+        entries.append(Entry{fav, {}, {}});
 }
 
 void FavoritesManager::serialize()
